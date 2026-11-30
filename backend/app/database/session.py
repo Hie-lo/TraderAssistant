@@ -43,10 +43,22 @@ async def ensure_schema_columns(conn: AsyncConnection) -> None:
     if engine.dialect.name == "postgresql":
         await conn.execute(text("ALTER TABLE trades ADD COLUMN IF NOT EXISTS telegram_message_id INTEGER"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS subscription_end_date TIMESTAMPTZ"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS ai_free_uses_today INTEGER NOT NULL DEFAULT 0"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS ai_last_reset_date DATE NOT NULL DEFAULT CURRENT_DATE"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS ai_tokens INTEGER NOT NULL DEFAULT 0"))
     else:
         trade_cols = (await conn.execute(text("PRAGMA table_info(trades)"))).fetchall()
         if trade_cols and not any(c[1] == "telegram_message_id" for c in trade_cols):
             await conn.execute(text("ALTER TABLE trades ADD COLUMN telegram_message_id INTEGER"))
         user_cols = (await conn.execute(text("PRAGMA table_info(users)"))).fetchall()
-        if user_cols and not any(c[1] == "subscription_end_date" for c in user_cols):
-            await conn.execute(text("ALTER TABLE users ADD COLUMN subscription_end_date DATETIME"))
+        col_names = {c[1] for c in user_cols}
+        if user_cols:
+            if "subscription_end_date" not in col_names:
+                await conn.execute(text("ALTER TABLE users ADD COLUMN subscription_end_date DATETIME"))
+            if "ai_free_uses_today" not in col_names:
+                await conn.execute(text("ALTER TABLE users ADD COLUMN ai_free_uses_today INTEGER NOT NULL DEFAULT 0"))
+            if "ai_last_reset_date" not in col_names:
+                await conn.execute(text("ALTER TABLE users ADD COLUMN ai_last_reset_date DATE"))
+                await conn.execute(text("UPDATE users SET ai_last_reset_date = CURRENT_DATE WHERE ai_last_reset_date IS NULL"))
+            if "ai_tokens" not in col_names:
+                await conn.execute(text("ALTER TABLE users ADD COLUMN ai_tokens INTEGER NOT NULL DEFAULT 0"))

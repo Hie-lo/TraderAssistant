@@ -245,7 +245,8 @@ async def test_ssti_sandbox_rate_limits_and_receipt_protection():
 
 @pytest.mark.asyncio
 async def test_ai_chart_validator_vip_gating_ratelimit_and_failsafe(monkeypatch):
-    """Verify POST /api/v1/ai/analyze-chart enforces VIP gate, non-empty shapes, offline fallback, 503 timeout, and 3/hr limit."""
+    """Verify DB-backed AI quota (5/day USER), VIP tokens (402/buy +50), daily reset, and fail-safe refund."""
+    from datetime import timedelta
     import httpx
     from httpx import AsyncClient, ASGITransport
     from app.main import app
@@ -286,27 +287,34 @@ async def test_ai_chart_validator_vip_gating_ratelimit_and_failsafe(monkeypatch)
 
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            # 1. Free user blocked -> 403
+            # 1. Free USER: allowed up to 5/day, then 403 Quota Exceeded
             app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(id=uid_free, first_name="FreeAI", role="USER")
-            r_free = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
-            assert r_free.status_code == 403
+            monkeypatch.setattr(settings, "LLM_API_KEY", "")
 
-            # 2. VIP with empty shapes rejected -> 422 (and reset counter so quota test measures 3 analyses)
-            app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(id=uid_vip, first_name="VipAI", role="VIP")
             r_empty = await ac.post("/api/v1/ai/analyze-chart", json={**valid_payload, "shapes": []})
             assert r_empty.status_code == 422
-            RateLimiter._action_requests.clear()
 
-            # 3. Missing LLM_API_KEY -> graceful deterministic fallback (consumes quota #1)
-            monkeypatch.setattr(settings, "LLM_API_KEY", "")
-            r_fb = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
-            assert r_fb.status_code == 200
-            fb_data = r_fb.json()
-            assert fb_data["isFallback"] is True
-            assert fb_data["provider"] == "heuristic-fallback"
-            assert "BTCUSDT" in fb_data["analysis"]
+            for i in range(5):
+                r_free_ok = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
+                assert r_free_ok.status_code == 200
+                assert r_free_ok.json()["aiFreeUsesToday"] == i + 1
+                assert r_free_ok.json()["aiFreeRemainingToday"] == 4 - i
 
-            # 4. External LLM timeout -> clean 503 without leaking secret key (consumes quota #2)
+            r_quota_exceeded = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
+            assert r_quota_exceeded.status_code == 403
+
+            # 2. Simulate yesterday's reset date -> auto-resets ai_free_uses_today back to 0
+            async with AsyncSessionLocal() as session:
+                u = await UserRepository(session).get_by_id(uid_free)
+                u.ai_last_reset_date = u.ai_last_reset_date - timedelta(days=1)
+                await session.commit()
+
+            r_bal = await ac.get("/api/v1/ai/balance")
+            assert r_bal.status_code == 200
+            assert r_bal.json()["aiFreeUsesToday"] == 0
+            assert r_bal.json()["aiFreeRemainingToday"] == 5
+
+            # 3. Free USER LLM timeout refunds ai_free_uses_today back to 0
             monkeypatch.setattr(settings, "LLM_API_KEY", "sk-secret-do-not-leak-value")
             monkeypatch.setattr(settings, "LLM_PROVIDER", "openai")
             orig_async_post = httpx.AsyncClient.post
@@ -317,11 +325,34 @@ async def test_ai_chart_validator_vip_gating_ratelimit_and_failsafe(monkeypatch)
                 return await orig_async_post(self, url, *args, **kwargs)
 
             monkeypatch.setattr(httpx.AsyncClient, "post", timeout_post)
-            r_timeout = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
-            assert r_timeout.status_code == 503
-            assert "sk-secret-do-not-leak-value" not in r_timeout.text
+            r_free_timeout = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
+            assert r_free_timeout.status_code == 503
+            assert "sk-secret-do-not-leak-value" not in r_free_timeout.text
 
-            # 5. Live LLM success (consumes quota #3) -> 4th call blocked with 429
+            r_bal_after_refund = await ac.get("/api/v1/ai/balance")
+            assert r_bal_after_refund.json()["aiFreeUsesToday"] == 0
+
+            # Free USER cannot call VIP-only buy-tokens
+            r_free_buy = await ac.post("/api/v1/ai/buy-tokens", json={"packageId": "pack_50"})
+            assert r_free_buy.status_code == 403
+
+            # 4. VIP with 0 tokens -> 402 Payment Required, then buy-tokens credits +50
+            app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(id=uid_vip, first_name="VipAI", role="VIP")
+            r_no_tokens = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
+            assert r_no_tokens.status_code == 402
+
+            r_buy = await ac.post("/api/v1/ai/buy-tokens", json={"packageId": "pack_50"})
+            assert r_buy.status_code == 200
+            assert r_buy.json()["addedTokens"] == 50
+            assert r_buy.json()["aiTokens"] == 50
+
+            # 5. VIP LLM timeout refunds deducted token back to 50
+            r_vip_timeout = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
+            assert r_vip_timeout.status_code == 503
+            r_vip_bal_refund = await ac.get("/api/v1/ai/balance")
+            assert r_vip_bal_refund.json()["aiTokens"] == 50
+
+            # 6. VIP live LLM success deducts exactly 1 token (50 -> 49)
             class FakeResp:
                 def raise_for_status(self):
                     return None
@@ -338,9 +369,7 @@ async def test_ai_chart_validator_vip_gating_ratelimit_and_failsafe(monkeypatch)
             r_ok = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
             assert r_ok.status_code == 200
             assert r_ok.json()["isFallback"] is False
-
-            r_limit = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
-            assert r_limit.status_code == 429
+            assert r_ok.json()["aiTokens"] == 49
     finally:
         app.dependency_overrides.pop(get_current_user, None)
         RateLimiter._action_requests.clear()

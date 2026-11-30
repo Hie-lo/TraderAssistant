@@ -114,16 +114,3 @@ def check_trade_create_limit(user: AuthenticatedUser = Depends(get_current_user)
         message=f"سقف مجاز ثبت معامله در دقیقه ({limit}) تکمیل شد. لطفاً کمی صبر کنید.",
     )
     return user
-
-
-def check_ai_limit(user: AuthenticatedUser = Depends(require_vip_role)) -> AuthenticatedUser:
-    """Enforces VIP-only access + strict hourly quota (default 3/hour) on AI analysis."""
-    limit = int(DynamicConfig.get("ai_rate_limit_per_hour", 3))
-    RateLimiter.check_action_limit(
-        action="ai_analyze",
-        subject_id=user.id,
-        limit=limit,
-        window_seconds=3600.0,
-        message=f"سقف مجاز تحلیل هوش مصنوعی ({limit} درخواست در ساعت) به پایان رسید. لطفاً ساعتی دیگر تلاش کنید.",
-    )
-    return user

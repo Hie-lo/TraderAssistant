@@ -194,10 +194,18 @@ export const api = {
     return request(`/api/v1/market/klines?${params.toString()}`, signal ? { signal } : {});
   },
 
+  getAiBalance: () => request("/api/v1/ai/balance"),
+
   analyzeChart: (payload) =>
     request("/api/v1/ai/analyze-chart", {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+
+  buyAiTokens: (packageId = "pack_50") =>
+    request("/api/v1/ai/buy-tokens", {
+      method: "POST",
+      body: JSON.stringify({ packageId }),
     }),
 
   getMarketStreamUrl: (symbol, timeframe = "15m") => {

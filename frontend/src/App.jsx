@@ -150,6 +150,8 @@ const App = () => {
   const [isVipModalOpen, setIsVipModalOpen] = useState(false);
   const [bootstrapLoaded, setBootstrapLoaded] = useState(false);
   const [isVipWelcomeOpen, setIsVipWelcomeOpen] = useState(false);
+  const [aiFreeUsesToday, setAiFreeUsesToday] = useState(0);
+  const [aiTokens, setAiTokens] = useState(0);
   const [adminSlotMode, setAdminSlotMode] = useState('admin');
   const [isAdminDrawerOpen, setIsAdminDrawerOpen] = useState(false);
   const [isRegeneratingChart, setIsRegeneratingChart] = useState(false);
@@ -209,7 +211,7 @@ const App = () => {
     // Zero-Trust: force-revert tampered client VIP/ADMIN UI state if backend rejects with 403
     api.setOnForbidden((endpoint) => {
       if (
-        endpoint.includes('/api/v1/market/') || endpoint.includes('/api/v1/ai/') ||
+        endpoint.includes('/api/v1/market/') || endpoint.includes('/api/v1/ai/buy-tokens') ||
         endpoint.includes('/api/v1/admin/') ||
         endpoint.includes('/regenerate-chart') ||
         endpoint.includes('/publish')
@@ -274,6 +276,12 @@ const App = () => {
         }
         if (data.user?.subscriptionEndDate !== undefined) {
           setSubscriptionEndDate(data.user.subscriptionEndDate);
+        }
+        if (typeof data.user?.aiFreeUsesToday === 'number') {
+          setAiFreeUsesToday(data.user.aiFreeUsesToday);
+        }
+        if (typeof data.user?.aiTokens === 'number') {
+          setAiTokens(data.user.aiTokens);
         }
         if (data.vipConfig) {
           setVipConfig(data.vipConfig);
@@ -2908,6 +2916,13 @@ const App = () => {
               pairs={pairs}
               marketPrices={marketPrices}
               initialSymbol={selectedPair?.symbol || 'BTCUSDT'}
+              userRole={userRole}
+              initialAiFreeUsesToday={aiFreeUsesToday}
+              initialAiTokens={aiTokens}
+              onAiBalanceChange={(usedToday, tokens) => {
+                if (typeof usedToday === 'number') setAiFreeUsesToday(usedToday);
+                if (typeof tokens === 'number') setAiTokens(tokens);
+              }}
               onOpenVipModal={() => setIsVipModalOpen(true)}
               onForceVipLock={() => {
                 setUserRole('USER');

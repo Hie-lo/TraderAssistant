@@ -13,6 +13,8 @@ class UserProfileSchema(CamelModel):
     role: str = "USER"
     subscription_end_date: Optional[str] = None
     photo_url: Optional[str] = None
+    ai_free_uses_today: int = 0
+    ai_tokens: int = 0
 
 
 class ConfigPairSchema(CamelModel):

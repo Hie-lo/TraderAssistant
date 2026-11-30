@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -69,6 +70,12 @@ async def get_initial_bootstrap(
     default_strats = DynamicConfig.get("default_strategies", [])
 
     effective_role = await user_repo.resolve_effective_role(db_user)
+    today_utc = datetime.now(timezone.utc).date()
+    free_used_today = (
+        db_user.ai_free_uses_today
+        if db_user.ai_last_reset_date == today_utc
+        else 0
+    )
     return BootstrapResponseSchema(
         user=UserProfileSchema(
             id=db_user.id,
@@ -80,7 +87,9 @@ async def get_initial_bootstrap(
             subscription_end_date=(
                 db_user.subscription_end_date.isoformat() if db_user.subscription_end_date else None
             ),
-            photo_url=current_user.photo_url
+            photo_url=current_user.photo_url,
+            ai_free_uses_today=int(free_used_today or 0),
+            ai_tokens=int(db_user.ai_tokens or 0),
         ),
         config=DynamicAppConfigSchema(
             max_leverage=int(DynamicConfig.get("max_leverage", 2000)),

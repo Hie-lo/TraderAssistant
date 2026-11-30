@@ -1,7 +1,7 @@
 from typing import Optional, List
-from datetime import datetime
+from datetime import datetime, date, timezone
 from decimal import Decimal
-from sqlalchemy import BigInteger, String, Numeric, DateTime, func
+from sqlalchemy import BigInteger, String, Numeric, Integer, Date, DateTime, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base
 
@@ -21,6 +21,14 @@ class User(Base):
     default_balance: Mapped[Decimal] = mapped_column(Numeric(18, 2), default=Decimal("1000.00"), nullable=False)
     custom_drawdown_limit_pct: Mapped[Optional[Decimal]] = mapped_column(Numeric(5, 2), nullable=True)
     subscription_end_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    ai_free_uses_today: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    ai_last_reset_date: Mapped[date] = mapped_column(
+        Date,
+        default=lambda: datetime.now(timezone.utc).date(),
+        server_default=func.current_date(),
+        nullable=False,
+    )
+    ai_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     last_active_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 

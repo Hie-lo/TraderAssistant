@@ -223,6 +223,10 @@ const SuperchartView = ({
   pairs = [],
   marketPrices = {},
   initialSymbol = 'BTCUSDT',
+  userRole = 'USER',
+  initialAiFreeUsesToday = 0,
+  initialAiTokens = 0,
+  onAiBalanceChange,
   onOpenVipModal,
   onForceVipLock,
 }) => {
@@ -264,6 +268,10 @@ const SuperchartView = ({
   const [isAnalyzingAi, setIsAnalyzingAi] = useState(false);
   const [aiResult, setAiResult] = useState(null);
   const [aiToast, setAiToast] = useState(null);
+  const [aiFreeUsesToday, setAiFreeUsesToday] = useState(initialAiFreeUsesToday);
+  const [aiTokens, setAiTokens] = useState(initialAiTokens);
+  const [isBuyTokensModalOpen, setIsBuyTokensModalOpen] = useState(false);
+  const [isBuyingTokens, setIsBuyingTokens] = useState(false);
   const aiToastTimerRef = useRef(null);
 
   const symbolRef = useRef(symbol);
@@ -958,7 +966,29 @@ const SuperchartView = ({
   };
 
   useEffect(() => {
+    setAiFreeUsesToday(initialAiFreeUsesToday);
+  }, [initialAiFreeUsesToday]);
+
+  useEffect(() => {
+    setAiTokens(initialAiTokens);
+  }, [initialAiTokens]);
+
+  useEffect(() => {
+    let active = true;
+    api.getAiBalance()
+      .then((res) => {
+        if (!active || !res) return;
+        const used = Number(res.aiFreeUsesToday ?? 0);
+        const tokens = Number(res.aiTokens ?? 0);
+        setAiFreeUsesToday(used);
+        setAiTokens(tokens);
+        onAiBalanceChange?.(used, tokens);
+      })
+      .catch(() => {
+        // Ignore transient balance fetch errors; bootstrap fallback stays in place
+      });
     return () => {
+      active = false;
       if (aiToastTimerRef.current) window.clearTimeout(aiToastTimerRef.current);
     };
   }, []);
@@ -971,9 +1001,46 @@ const SuperchartView = ({
     }, 4500);
   }, []);
 
+  const isFreeRole = userRole === 'USER';
+  const freeRemainingToday = Math.max(0, 5 - aiFreeUsesToday);
+  const aiBalanceText = isFreeRole
+    ? `Free AI Analysis: ${freeRemainingToday} left today`
+    : `AI Tokens: ${aiTokens}`;
+  const needsBuyTokens = !isFreeRole && aiTokens <= 0;
+
+  const handleBuyTokens = () => {
+    setIsBuyTokensModalOpen(true);
+  };
+
+  const handleConfirmBuyTokens = async () => {
+    if (isBuyingTokens) return;
+    setIsBuyingTokens(true);
+    try {
+      const res = await api.buyAiTokens('pack_50');
+      const nextTokens = Number(res.aiTokens ?? aiTokens + 50);
+      setAiTokens(nextTokens);
+      onAiBalanceChange?.(aiFreeUsesToday, nextTokens);
+      setIsBuyTokensModalOpen(false);
+      showAiToast(res.message || '۵۰ توکن هوش مصنوعی با موفقیت به حساب شما اضافه شد.');
+    } catch (err) {
+      if (err?.status === 403) {
+        onForceVipLock?.();
+      } else {
+        showAiToast(err?.message || 'خطا در خرید بسته توکن هوش مصنوعی');
+      }
+    } finally {
+      setIsBuyingTokens(false);
+    }
+  };
+
   const handleAnalyzeWithAi = async () => {
     const chart = chartRef.current;
     if (!chart || isAnalyzingAi) return;
+
+    if (needsBuyTokens) {
+      handleBuyTokens();
+      return;
+    }
 
     const rawOverlays = chart.getOverlays?.() || [];
     const shapes = rawOverlays
@@ -1025,6 +1092,11 @@ const SuperchartView = ({
         shapes,
         indicators,
       });
+      const nextUsed = Number(res.aiFreeUsesToday ?? aiFreeUsesToday);
+      const nextTokens = Number(res.aiTokens ?? aiTokens);
+      setAiFreeUsesToday(nextUsed);
+      setAiTokens(nextTokens);
+      onAiBalanceChange?.(nextUsed, nextTokens);
       setAiResult({
         ...res,
         symbol,
@@ -1032,8 +1104,17 @@ const SuperchartView = ({
         shapesCount: shapes.length,
       });
     } catch (err) {
-      if (err?.status === 403) {
-        onForceVipLock?.();
+      if (err?.status === 402) {
+        setAiTokens(0);
+        onAiBalanceChange?.(aiFreeUsesToday, 0);
+        showAiToast(err?.message || 'موجودی توکن هوش مصنوعی کافی نیست.');
+        handleBuyTokens();
+      } else if (err?.status === 403) {
+        if (isFreeRole) {
+          setAiFreeUsesToday(5);
+          onAiBalanceChange?.(5, aiTokens);
+        }
+        showAiToast(err?.message || 'سهمیه رایگان روزانه به پایان رسیده است.');
       } else {
         showAiToast(err?.message || 'خطا در تحلیل هوشمند چارت. لطفاً دوباره تلاش کنید.');
       }
@@ -1222,19 +1303,30 @@ const SuperchartView = ({
             {showLegend ? <Eye size={14} /> : <EyeOff size={14} />}
           </button>
 
+          <span
+            dir="ltr"
+            className="hidden sm:inline-flex items-center px-2 py-1 rounded-lg bg-gray-900 border border-gray-800 text-[10px] font-mono text-gray-300"
+          >
+            {aiBalanceText}
+          </span>
+
           <button
             type="button"
-            onClick={handleAnalyzeWithAi}
+            onClick={needsBuyTokens ? handleBuyTokens : handleAnalyzeWithAi}
             disabled={isAnalyzingAi}
-            title="تحلیل هوشمند خطوط و ساختار چارت با AI"
+            title={needsBuyTokens ? 'خرید بسته توکن هوش مصنوعی' : 'تحلیل هوشمند خطوط و ساختار چارت با AI'}
             className={`flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[10px] sm:text-xs font-extrabold transition-all ${
               isAnalyzingAi
                 ? 'bg-violet-950/60 border-violet-500/40 text-violet-300 cursor-wait'
+                : needsBuyTokens
+                ? 'bg-gradient-to-r from-amber-500/90 to-orange-500/90 hover:brightness-110 border-amber-400/50 text-gray-950 shadow shadow-amber-500/20'
                 : 'bg-gradient-to-r from-violet-600/90 to-indigo-600/90 hover:brightness-110 border-violet-400/40 text-white shadow shadow-violet-500/20'
             }`}
           >
             {isAnalyzingAi ? <Loader2 size={13} className="animate-spin" /> : <Brain size={13} />}
-            <span>{isAnalyzingAi ? 'Analyzing...' : 'AI Analysis'}</span>
+            <span>
+              {isAnalyzingAi ? 'Analyzing...' : needsBuyTokens ? 'Buy AI Tokens' : 'AI Analysis'}
+            </span>
           </button>
 
           <button
@@ -1564,9 +1656,12 @@ const SuperchartView = ({
       >
         {aiResult && (
           <div className="space-y-3 text-right">
-            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-gray-950 border border-gray-800 text-[10px]">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-gray-950 border border-gray-800 text-[10px]">
               <span className="text-violet-300 font-bold">
                 {aiResult.isFallback ? '⚡ تحلیل تکنیکال محلی (Fallback)' : '✨ تحلیل هوش مصنوعی زنده'}
+              </span>
+              <span dir="ltr" className="font-mono text-amber-300 font-bold">
+                {aiBalanceText}
               </span>
               <span dir="ltr" className="font-mono text-gray-400">
                 {aiResult.model}
@@ -1600,6 +1695,36 @@ const SuperchartView = ({
             </div>
           </div>
         )}
+      </CenteredModal>
+
+      {/* VIP AI Token Purchase Package Modal */}
+      <CenteredModal
+        isOpen={isBuyTokensModalOpen}
+        onClose={() => setIsBuyTokensModalOpen(false)}
+        title="🪙 خرید توکن تحلیل هوش مصنوعی"
+        subtitle={aiBalanceText}
+      >
+        <div className="space-y-3 text-right">
+          <div className="p-3.5 rounded-2xl border border-amber-500/40 bg-gradient-to-b from-amber-500/15 to-gray-950 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-extrabold text-amber-300">بسته پیشنهادی VIP</span>
+              <span dir="ltr" className="text-xs font-mono font-extrabold text-emerald-400">$5</span>
+            </div>
+            <p className="text-sm font-bold text-white">Buy 50 Tokens for $5</p>
+            <p className="text-[11px] text-gray-400">
+              هر تحلیل هوشمند ۱ توکن مصرف می‌کند و در صورت بروز خطا از سمت هوش مصنوعی، توکن شما خودکار بازگردانده می‌شود.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleConfirmBuyTokens}
+            disabled={isBuyingTokens}
+            className="w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-400 hover:brightness-110 disabled:opacity-60 text-gray-950 text-xs font-extrabold shadow-lg shadow-amber-500/20"
+          >
+            {isBuyingTokens ? 'در حال فعال‌سازی بسته...' : 'Buy 50 Tokens for $5 (افزایش فوری +50 توکن)'}
+          </button>
+        </div>
       </CenteredModal>
     </div>
   );
