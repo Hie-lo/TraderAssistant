@@ -484,6 +484,42 @@ async def test_ai_chart_validator_vip_gating_ratelimit_and_failsafe(monkeypatch)
             assert or_calls[0][1] == "google/gemini-2.0-flash-001"
             assert or_calls[0][2].get("X-Title") == "TradeAssistant"
             assert r_or.json()["aiTokens"] == 147
+
+            # 10. OpenRouter null content with reasoning fallback & true empty null content handling
+            class NullContentReasoningResp:
+                def raise_for_status(self):
+                    return None
+
+                def json(self):
+                    return {"choices": [{"message": {"content": None, "reasoning": "### Trend\n- Valid reasoning output."}}]}
+
+            async def null_reasoning_post(self, url, *args, **kwargs):
+                if "openrouter.ai" in str(url):
+                    return NullContentReasoningResp()
+                return await orig_async_post(self, url, *args, **kwargs)
+
+            monkeypatch.setattr(httpx.AsyncClient, "post", null_reasoning_post)
+            r_null_reasoning = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
+            assert r_null_reasoning.status_code == 200
+            assert "Valid reasoning output." in r_null_reasoning.json()["analysis"]
+            assert r_null_reasoning.json()["aiTokens"] == 146
+
+            class EmptyNullResp:
+                def raise_for_status(self):
+                    return None
+
+                def json(self):
+                    return {"choices": [{"message": {"content": None}}]}
+
+            async def empty_null_post(self, url, *args, **kwargs):
+                if "openrouter.ai" in str(url):
+                    return EmptyNullResp()
+                return await orig_async_post(self, url, *args, **kwargs)
+
+            monkeypatch.setattr(httpx.AsyncClient, "post", empty_null_post)
+            r_empty_null = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
+            assert r_empty_null.status_code == 503
+            assert (await ac.get("/api/v1/ai/balance")).json()["aiTokens"] == 146
     finally:
         app.dependency_overrides.pop(get_current_user, None)
         RateLimiter._action_requests.clear()

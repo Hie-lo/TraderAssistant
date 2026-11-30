@@ -190,7 +190,7 @@ class AIService:
                         json={
                             "model": model,
                             "temperature": 0.3,
-                            "max_tokens": 700,
+                            "max_tokens": 1400,
                             "messages": [
                                 {"role": "system", "content": SYSTEM_PROMPT},
                                 {"role": "user", "content": user_prompt},
@@ -199,7 +199,21 @@ class AIService:
                     )
                     res.raise_for_status()
                     data = res.json()
-                    text = data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                    if isinstance(data, dict) and data.get("error"):
+                        err_obj = data["error"]
+                        err_msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
+                        raise ValueError(f"Provider returned error payload: {err_msg}")
+                    choices = (data.get("choices") if isinstance(data, dict) else None) or []
+                    first_choice = choices[0] if choices and isinstance(choices[0], dict) else {}
+                    msg = first_choice.get("message") if isinstance(first_choice.get("message"), dict) else {}
+                    raw_content = msg.get("content")
+                    if isinstance(raw_content, list):
+                        raw_content = "\n".join(
+                            str(part.get("text") or "") for part in raw_content if isinstance(part, dict)
+                        )
+                    if not raw_content:
+                        raw_content = msg.get("reasoning_content") or msg.get("reasoning")
+                    text = str(raw_content or "").strip()
 
             if not text:
                 raise ValueError("Empty response from LLM provider")
