@@ -17,20 +17,43 @@ SYSTEM_PROMPT = (
 )
 
 
+OPENAI_COMPATIBLE_ENDPOINTS = {
+    "openai": "https://api.openai.com/v1/chat/completions",
+    "openrouter": "https://openrouter.ai/api/v1/chat/completions",
+}
+DEFAULT_MODELS = {
+    "gemini": "gemini-2.0-flash",
+    "openai": "gpt-4o-mini",
+    "openrouter": "google/gemini-2.0-flash-001",
+}
+
+
 class AIService:
-    """Analyzes chart OHLCV + user-drawn shapes via OpenAI/Gemini with strict timeout and offline fallback."""
+    """Analyzes chart OHLCV + user-drawn shapes via Gemini/OpenAI/OpenRouter with fail-safe fallback."""
 
     @staticmethod
     def _resolve_provider_and_model() -> tuple[str, str]:
-        provider = (settings.LLM_PROVIDER or "").strip().strip("\"'").lower()
+        provider = (settings.LLM_PROVIDER or "").strip().strip("\"'").lower().replace("-", "")
+        if provider == "open_router":
+            provider = "openrouter"
         key = settings.LLM_API_KEY.strip().strip("\"'")
         if not provider:
-            provider = "gemini" if key.startswith("AIza") else "openai"
+            if key.startswith("AIza"):
+                provider = "gemini"
+            elif key.startswith("sk-or-"):
+                provider = "openrouter"
+            else:
+                provider = "openai"
+        if provider not in DEFAULT_MODELS:
+            raise AppException(
+                f"Server Configuration Error: Unsupported LLM_PROVIDER '{provider}'. Supported: gemini, openai, openrouter.",
+                status_code=500,
+            )
         model = (settings.LLM_MODEL or "").strip().strip("\"'")
-        if model.startswith("models/"):
+        if provider == "gemini" and model.startswith("models/"):
             model = model[len("models/"):]
         if not model:
-            model = "gemini-2.0-flash" if provider == "gemini" else "gpt-4o-mini"
+            model = DEFAULT_MODELS[provider]
         return provider, model
 
     @staticmethod
@@ -154,10 +177,16 @@ class AIService:
                 )
                 text = (getattr(response, "text", None) or "").strip()
             else:
+                endpoint_url = OPENAI_COMPATIBLE_ENDPOINTS[provider]
+                headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+                if provider == "openrouter":
+                    headers["HTTP-Referer"] = settings.MINI_APP_URL or "https://localhost"
+                    headers["X-Title"] = "TradeAssistant"
+
                 async with httpx.AsyncClient(timeout=20.0) as client:
                     res = await client.post(
-                        "https://api.openai.com/v1/chat/completions",
-                        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                        endpoint_url,
+                        headers=headers,
                         json={
                             "model": model,
                             "temperature": 0.3,

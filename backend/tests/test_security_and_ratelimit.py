@@ -462,6 +462,28 @@ async def test_ai_chart_validator_vip_gating_ratelimit_and_failsafe(monkeypatch)
             assert r_gem_ok.json()["model"] == "gemini-1.5-flash"
             assert seen_models == ["gemini-missing", "gemini-1.5-flash"]
             assert r_gem_ok.json()["aiTokens"] == 148
+
+            # 9. OpenRouter auto-detection (sk-or- key) and explicit openrouter provider
+            or_calls = []
+
+            async def openrouter_post(self, url, *args, **kwargs):
+                if "openrouter.ai" in str(url):
+                    or_calls.append((str(url), kwargs.get("json", {}).get("model"), kwargs.get("headers", {})))
+                    return FakeResp()
+                return await orig_async_post(self, url, *args, **kwargs)
+
+            monkeypatch.setattr(httpx.AsyncClient, "post", openrouter_post)
+            monkeypatch.setattr(settings, "LLM_API_KEY", "sk-or-v1-test-openrouter-key")
+            monkeypatch.setattr(settings, "LLM_PROVIDER", "")
+            monkeypatch.setattr(settings, "LLM_MODEL", "google/gemini-2.0-flash-001")
+            r_or = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
+            assert r_or.status_code == 200
+            assert r_or.json()["provider"] == "openrouter"
+            assert r_or.json()["model"] == "google/gemini-2.0-flash-001"
+            assert or_calls[0][0] == "https://openrouter.ai/api/v1/chat/completions"
+            assert or_calls[0][1] == "google/gemini-2.0-flash-001"
+            assert or_calls[0][2].get("X-Title") == "TradeAssistant"
+            assert r_or.json()["aiTokens"] == 147
     finally:
         app.dependency_overrides.pop(get_current_user, None)
         RateLimiter._action_requests.clear()
