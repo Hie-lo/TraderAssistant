@@ -85,6 +85,7 @@ class ChartStreamManager {
     this._pollController = null;
     this._hasInitialData = false;
     this._sessionToken = 0;
+    this._reconnectAttempts = 0;
     this._onAccessDenied = null;
 
     this._throttledPush = createThrottle((candle) => {
@@ -134,6 +135,14 @@ class ChartStreamManager {
     this._timeframe = timeframe;
     const token = ++this._sessionToken;
 
+    const scheduleReconnect = (fn, minDelayMs = 0) => {
+      if (token !== this._sessionToken || !this._chart) return;
+      const expDelayMs = Math.min(1000 * (2 ** this._reconnectAttempts), 30000);
+      const delayMs = Math.max(expDelayMs, minDelayMs);
+      this._reconnectAttempts += 1;
+      this._reconnectTimer = setTimeout(fn, delayMs);
+    };
+
     const openSocket = async (forceRefreshToken = false) => {
       if (token !== this._sessionToken || !this._chart) return;
       try {
@@ -149,6 +158,7 @@ class ChartStreamManager {
             ws.close();
             return;
           }
+          this._reconnectAttempts = 0;
           try {
             ws.send(JSON.stringify({ type: 'auth', token: jwt }));
           } catch (e) {
@@ -185,8 +195,7 @@ class ChartStreamManager {
             return;
           }
           const refreshNext = evt?.code === 4401;
-          const delayMs = evt?.code === 4429 ? 10000 : 3000;
-          this._reconnectTimer = setTimeout(() => openSocket(refreshNext), delayMs);
+          scheduleReconnect(() => openSocket(refreshNext), evt?.code === 4429 ? 10000 : 0);
         };
       } catch (e) {
         if (e?.status === 403) {
@@ -194,7 +203,7 @@ class ChartStreamManager {
           this._onAccessDenied?.(e.message || 'دسترسی VIP غیرفعال است.');
           return;
         }
-        this._reconnectTimer = setTimeout(() => openSocket(false), 3000);
+        scheduleReconnect(() => openSocket(false));
       }
     };
 
@@ -262,6 +271,7 @@ class ChartStreamManager {
     this._symbol = null;
     this._timeframe = null;
     this._lastWsMessageAt = 0;
+    this._reconnectAttempts = 0;
   }
 
   detachChart() {

@@ -336,7 +336,7 @@ async def stream_superchart_klines(
         RateLimiter.check_action_limit(
             action="ws_connect",
             subject_id=user.id,
-            limit=int(DynamicConfig.get("ws_connect_rate_limit_per_min", 20)),
+            limit=int(DynamicConfig.get("ws_connect_rate_limit_per_min", 60)),
             window_seconds=60.0,
         )
     except UserBannedError:

@@ -390,8 +390,23 @@ async def test_ai_chart_validator_vip_gating_ratelimit_and_failsafe(monkeypatch)
             assert r_app_pack.json()["creditedAiTokens"] == 100
             assert r_app_pack.json()["aiTokens"] == 150
 
-            # 6. VIP LLM timeout refunds token (150 -> 149 -> 150), success keeps 149
+            # 6. HTTP 404 Model Not Found -> HTTP 500 Server Configuration Error + refund (150 -> 150)
             app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(id=uid_vip, first_name="VipAI", role="VIP")
+            async def model_404_post(self, url, *args, **kwargs):
+                if "openai.com" in str(url):
+                    req = httpx.Request("POST", str(url))
+                    return_resp = httpx.Response(404, request=req, json={"error": {"message": "Model Not Found"}})
+                    return return_resp
+                return await orig_async_post(self, url, *args, **kwargs)
+
+            monkeypatch.setattr(httpx.AsyncClient, "post", model_404_post)
+            r_404_model = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
+            assert r_404_model.status_code == 500
+            assert "Server Configuration Error: The specified LLM Model does not exist." in r_404_model.json()["detail"]
+            assert (await ac.get("/api/v1/ai/balance")).json()["aiTokens"] == 150
+
+            # 7. VIP LLM timeout refunds token (150 -> 149 -> 150), success keeps 149
+            monkeypatch.setattr(httpx.AsyncClient, "post", timeout_post)
             r_vip_timeout = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
             assert r_vip_timeout.status_code == 503
             assert (await ac.get("/api/v1/ai/balance")).json()["aiTokens"] == 150

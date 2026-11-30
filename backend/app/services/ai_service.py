@@ -187,16 +187,28 @@ class AIService:
                 "is_fallback": False,
             }
         except httpx.HTTPStatusError as e:
+            status_code = e.response.status_code
+            err_body = (e.response.text or str(e)).lower()
             logger.error(
-                f"LLM API Call Failed (HTTP {e.response.status_code}, {provider}/{model}): {str(e)}",
+                f"LLM API Call Failed (HTTP {status_code}, {provider}/{model}): {str(e)}",
                 exc_info=True,
             )
+            if status_code == 404 or "model not found" in err_body or ("model" in err_body and "not found" in err_body):
+                raise AppException(
+                    "Server Configuration Error: The specified LLM Model does not exist. Please contact the administrator to update the .env file.",
+                    status_code=500,
+                )
             raise AppException(
                 "سرویس هوش مصنوعی موقتاً در دسترس نیست یا با خطای ارائه‌دهنده مواجه شد.",
                 status_code=503,
             )
         except Exception as e:
             logger.error(f"LLM API Call Failed ({provider}/{model}): {str(e)}", exc_info=True)
+            if "model not found" in str(e).lower():
+                raise AppException(
+                    "Server Configuration Error: The specified LLM Model does not exist. Please contact the administrator to update the .env file.",
+                    status_code=500,
+                )
             raise AppException(
                 "سرویس هوش مصنوعی موقتاً در دسترس نیست یا با وقفه زمانی مواجه شد. لطفاً لحظاتی دیگر تلاش کنید.",
                 status_code=503,
