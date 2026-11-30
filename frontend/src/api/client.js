@@ -3,6 +3,8 @@
  * Stores short-lived JWTs strictly in module RAM (never localStorage/sessionStorage).
  */
 
+import { t } from "../locales";
+
 let accessToken = null;
 let tokenExpiresAt = 0;
 let tokenRequestPromise = null;
@@ -37,7 +39,7 @@ const ensureAccessToken = async (forceRefresh = false) => {
       },
     });
     if (!res.ok) {
-      let detail = `خطای احراز هویت (${res.status})`;
+      let detail = t("errors.authError", { status: res.status });
       try {
         const errJson = await res.json();
         detail = errJson.detail || errJson.message || detail;
@@ -63,7 +65,7 @@ const ensureAccessToken = async (forceRefresh = false) => {
 };
 
 const extractErrorDetail = async (response) => {
-  let errorDetail = `خطای سرور (${response.status})`;
+  let errorDetail = t("errors.serverError", { status: response.status });
   try {
     const errJson = await response.json();
     errorDetail = errJson.detail || errJson.message || errorDetail;

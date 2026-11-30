@@ -1,4 +1,5 @@
 import React from 'react';
+import { t } from '../locales';
 
 const VipChartOverlay = ({ onOpenVipModal }) => {
   return (
@@ -61,8 +62,8 @@ const VipChartOverlay = ({ onOpenVipModal }) => {
           <p className="text-[11px] text-gray-300 leading-relaxed">
             برای استفاده از سوپرچارت زنده، ابزارهای ترسیم و اندیکاتورهای پیشرفته، اشتراک VIP تهیه کنید.
           </p>
-          <p className="text-[10px] text-gray-500 font-mono">
-            Purchase VIP to use Superchart
+          <p className="text-[10px] text-gray-500">
+            {t('vip.overlayCtaSub')}
           </p>
         </div>
 

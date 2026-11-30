@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { t } from '../locales';
 
 export const VIP_WELCOME_DISMISSED_KEY = 'vip_welcome_dismissed_v1';
 
@@ -59,7 +60,7 @@ const VipWelcomeModal = ({ isOpen, onClose, userName }) => {
         <div className="bg-amber-500/10 border border-amber-500/25 rounded-2xl p-3 space-y-1.5 text-[11px] text-amber-100/90">
           <div>• ذخیره خودکار خطوط روند و تحلیل‌ها روی دستگاه شما</div>
           <div>• زوم دو انگشتی لمسی بدون تداخل با اسکرول تلگرام</div>
-          <div>• تغییر چرخش خودکار به حالت افقی با دکمه Landscape</div>
+          <div>{t('vip.welcomeLandscapeTip')}</div>
         </div>
 
         <label className="flex items-center gap-2 cursor-pointer select-none text-xs text-gray-300 pt-1">

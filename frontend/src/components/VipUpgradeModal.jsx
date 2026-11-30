@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../api/client';
+import { t } from '../locales';
 
 const formatToman = (num) => {
   const n = Number(num);
@@ -209,8 +210,8 @@ export default function VipUpgradeModal({
           </div>
           <div className="flex items-center gap-1.5">
             {isVipOrAdmin && (
-              <span dir="ltr" className="text-[10px] font-mono bg-violet-950/70 text-violet-200 px-2 py-1 rounded-lg border border-violet-500/30">
-                AI Tokens: {aiTokens}
+              <span dir="rtl" className="text-[10px] font-medium bg-violet-950/70 text-violet-200 px-2 py-1 rounded-lg border border-violet-500/30">
+                {t('vip.aiTokensBadge', { count: aiTokens })}
               </span>
             )}
             {userRole === 'VIP' && (
@@ -251,8 +252,8 @@ export default function VipUpgradeModal({
                     <span className="text-[10px] sm:text-xs font-bold text-emerald-400">
                       {formatToman(priceVal)}
                     </span>
-                    <span dir="ltr" className="text-[9px] px-1.5 py-0.5 rounded-md bg-violet-500/15 border border-violet-500/30 text-violet-200 font-bold mt-0.5">
-                      Includes {bundledTokens} AI Tokens 🎁
+                    <span dir="rtl" className="text-[9px] px-1.5 py-0.5 rounded-md bg-violet-500/15 border border-violet-500/30 text-violet-200 font-bold mt-0.5">
+                      {t('vip.includesBundledTokens', { count: bundledTokens })}
                     </span>
                   </button>
                 );
@@ -283,10 +284,10 @@ export default function VipUpgradeModal({
                     }`}
                   >
                     <span className="text-[9px] px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 font-bold">
-                      AI Pack
+                      {t('vip.aiPackBadge')}
                     </span>
-                    <span dir="ltr" className="text-xs sm:text-sm font-extrabold text-white">
-                      {pack.tokens} Tokens
+                    <span dir="rtl" className="text-xs sm:text-sm font-extrabold text-white">
+                      {t('vip.tokensCount', { count: pack.tokens })}
                     </span>
                     <span className="text-[10px] sm:text-xs font-bold text-emerald-400">
                       {formatToman(pack.price)}

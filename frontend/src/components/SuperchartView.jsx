@@ -21,6 +21,8 @@ import { api } from '../api/client';
 import { chartStreamManager, normalizeCandlePayload } from '../services/ChartStreamManager';
 import CenteredModal from './CenteredModal';
 import SimpleMarkdown from './SimpleMarkdown';
+import AccordionHistoryItem from './AccordionHistoryItem';
+import { t } from '../locales';
 
 const TIMEFRAMES = [
   { id: '1m', label: '1m', period: { span: 1, type: 'minute' } },
@@ -1016,8 +1018,8 @@ const SuperchartView = ({
   const isFreeRole = userRole === 'USER';
   const freeRemainingToday = Math.max(0, aiDailyFreeLimit - aiFreeUsesToday);
   const aiBalanceText = isFreeRole
-    ? `Free AI Analysis: ${freeRemainingToday} left today`
-    : `AI Tokens: ${aiTokens}`;
+    ? t('superchart.freeBalance', { count: freeRemainingToday })
+    : t('superchart.tokenBalance', { count: aiTokens });
   const needsBuyTokens = !isFreeRole && aiTokens <= 0;
 
   const handleBuyTokens = () => {
@@ -1036,7 +1038,7 @@ const SuperchartView = ({
       setRecentAiItems(Array.isArray(res?.items) ? res.items : []);
     } catch (err) {
       setRecentAiItems([]);
-      showAiToast(err?.message || 'خطا در دریافت تاریخچه تحلیل‌ها');
+      showAiToast(err?.message || t('superchart.historyError'));
     } finally {
       setLoadingRecentAi(false);
     }
@@ -1067,7 +1069,7 @@ const SuperchartView = ({
 
     const rawCandles = (chart.getDataList?.() || []).slice(-50);
     if (rawCandles.length === 0) {
-      showAiToast('داده‌های کندل هنوز بارگذاری نشده است. لطفاً چند لحظه صبر کنید.');
+      showAiToast(t('superchart.candlesLoading'));
       return;
     }
 
@@ -1113,16 +1115,16 @@ const SuperchartView = ({
       if (err?.status === 402) {
         setAiTokens(0);
         onAiBalanceChange?.(aiFreeUsesToday, 0, aiDailyFreeLimit);
-        showAiToast(err?.message || 'موجودی توکن هوش مصنوعی کافی نیست.');
+        showAiToast(err?.message || t('superchart.insufficientTokens'));
         handleBuyTokens();
       } else if (err?.status === 403) {
         if (isFreeRole) {
           setAiFreeUsesToday(aiDailyFreeLimit);
           onAiBalanceChange?.(aiDailyFreeLimit, aiTokens, aiDailyFreeLimit);
         }
-        showAiToast(err?.message || 'سهمیه رایگان روزانه به پایان رسیده است.');
+        showAiToast(err?.message || t('superchart.quotaExceeded'));
       } else {
-        showAiToast(err?.message || 'خطا در تحلیل هوشمند چارت. لطفاً دوباره تلاش کنید.');
+        showAiToast(err?.message || t('superchart.analyzeError'));
       }
     } finally {
       setIsAnalyzingAi(false);
@@ -1297,8 +1299,8 @@ const SuperchartView = ({
           </button>
 
           <span
-            dir="ltr"
-            className="hidden sm:inline-flex items-center px-2 py-1 rounded-lg bg-gray-900 border border-gray-800 text-[10px] font-mono text-gray-300"
+            dir="rtl"
+            className="hidden sm:inline-flex items-center px-2 py-1 rounded-lg bg-gray-900 border border-gray-800 text-[10px] font-medium text-gray-300"
           >
             {aiBalanceText}
           </span>
@@ -1306,18 +1308,18 @@ const SuperchartView = ({
           <button
             type="button"
             onClick={handleOpenRecentAi}
-            title="تاریخچه ۳ تحلیل آخر این ارز (Recent AI)"
+            title={t('superchart.recentHistoryTooltip')}
             className="flex items-center gap-1 px-2 py-1 rounded-lg bg-gray-900 hover:bg-gray-800 border border-gray-700/80 text-[10px] font-bold text-gray-200 transition-colors"
           >
             <History size={12} />
-            <span>تاریخچه</span>
+            <span>{t('superchart.recentHistory')}</span>
           </button>
 
           <button
             type="button"
             onClick={needsBuyTokens ? handleBuyTokens : handleAnalyzeWithAi}
             disabled={isAnalyzingAi}
-            title={needsBuyTokens ? 'خرید بسته توکن هوش مصنوعی' : 'تحلیل هوشمند خطوط و ساختار چارت با AI'}
+            title={needsBuyTokens ? t('superchart.buyTokensTooltip') : t('superchart.analyzeTooltip')}
             className={`flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[10px] sm:text-xs font-extrabold transition-all ${
               isAnalyzingAi
                 ? 'bg-violet-950/60 border-violet-500/40 text-violet-300 cursor-wait'
@@ -1328,7 +1330,7 @@ const SuperchartView = ({
           >
             {isAnalyzingAi ? <Loader2 size={13} className="animate-spin" /> : <Brain size={13} />}
             <span>
-              {isAnalyzingAi ? 'Analyzing...' : needsBuyTokens ? 'Buy AI Tokens' : 'AI Analysis'}
+              {isAnalyzingAi ? t('superchart.analyzing') : needsBuyTokens ? t('superchart.buyAiTokens') : t('superchart.aiAnalysis')}
             </span>
           </button>
 
@@ -1338,7 +1340,7 @@ const SuperchartView = ({
             className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-gradient-to-r from-amber-500 to-yellow-400 hover:brightness-110 text-gray-950 text-[10px] sm:text-xs font-extrabold shadow shadow-amber-500/20"
           >
             {isLandscape ? <X size={13} /> : <Smartphone size={13} />}
-            <span>{isLandscape ? 'خروج' : 'Landscape'}</span>
+            <span>{isLandscape ? t('superchart.exitLandscape') : t('superchart.landscape')}</span>
           </button>
         </div>
       </div>
@@ -1650,10 +1652,14 @@ const SuperchartView = ({
       <CenteredModal
         isOpen={Boolean(aiResult)}
         onClose={() => setAiResult(null)}
-        title="🧠 تحلیل هوشمند چارت (AI Validator)"
+        title={t('superchart.aiModalTitle')}
         subtitle={
           aiResult
-            ? `${aiResult.symbol} • ${aiResult.timeframe} • ${aiResult.shapesCount} خط/سطح بررسی‌شده`
+            ? t('superchart.aiModalSubtitle', {
+                symbol: aiResult.symbol,
+                timeframe: aiResult.timeframe,
+                shapesCount: aiResult.shapesCount,
+              })
             : ''
         }
       >
@@ -1662,16 +1668,13 @@ const SuperchartView = ({
             <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-gray-950 border border-gray-800 text-[10px]">
               <span className="text-violet-300 font-bold">
                 {aiResult.cached
-                  ? '⚡ پاسخ از کش هوشمند (بدون کسر سهمیه)'
+                  ? t('superchart.badgeCache')
                   : aiResult.isFallback
-                  ? '⚡ تحلیل تکنیکال محلی (Fallback)'
-                  : '✨ تحلیل هوش مصنوعی زنده'}
+                  ? t('superchart.badgeFallback')
+                  : t('superchart.badgeLive')}
               </span>
-              <span dir="ltr" className="font-mono text-amber-300 font-bold">
+              <span dir="rtl" className="text-amber-300 font-bold">
                 {aiBalanceText}
-              </span>
-              <span dir="ltr" className="font-mono text-gray-400">
-                {aiResult.model}
               </span>
             </div>
 
@@ -1684,27 +1687,19 @@ const SuperchartView = ({
       <CenteredModal
         isOpen={isRecentAiOpen}
         onClose={() => setIsRecentAiOpen(false)}
-        title={`🕒 تاریخچه تحلیل‌های ${symbol}`}
-        subtitle="۳ تحلیل اخیر ثبت‌شده برای این نماد"
+        title={t('superchart.recentDrawerTitle', { symbol })}
+        subtitle={t('superchart.recentDrawerSubtitle')}
       >
         {loadingRecentAi ? (
-          <div className="py-6 text-center text-xs text-gray-400">در حال بارگذاری تاریخچه...</div>
+          <div className="py-6 text-center text-xs text-gray-400">{t('superchart.loadingHistory')}</div>
         ) : recentAiItems.length === 0 ? (
           <div className="py-6 text-center text-xs text-gray-500">
-            هنوز تحلیلی برای {symbol} ثبت نشده است.
+            {t('superchart.recentDrawerEmpty', { symbol })}
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-2">
             {recentAiItems.map((item) => (
-              <div key={item.id} className="bg-gray-950 border border-gray-800 rounded-xl p-3 space-y-2">
-                <div className="flex items-center justify-between text-[10px] border-b border-gray-800 pb-1.5">
-                  <span dir="ltr" className="font-mono text-amber-300 font-bold">
-                    {item.symbol} • {item.timeframe}
-                  </span>
-                  <span className="text-gray-400 font-mono">{item.createdAt}</span>
-                </div>
-                <SimpleMarkdown content={item.responseContent} />
-              </div>
+              <AccordionHistoryItem key={item.id} item={item} />
             ))}
           </div>
         )}

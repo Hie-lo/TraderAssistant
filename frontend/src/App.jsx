@@ -6,7 +6,8 @@ import VipWelcomeModal, { VIP_WELCOME_DISMISSED_KEY } from './components/VipWelc
 import VipChartOverlay from './components/VipChartOverlay';
 import SuperchartView from './components/SuperchartView';
 import TermsOfServiceModal from './components/TermsOfServiceModal';
-import SimpleMarkdown from './components/SimpleMarkdown';
+import AccordionHistoryItem from './components/AccordionHistoryItem';
+import { t } from './locales';
 
 const FALLBACK_PAIRS = [
   { symbol: 'BTCUSDT', label: 'BTC / USDT', base: 'BTC', icon: '\u20bf', color: 'text-yellow-500 bg-yellow-500/10', defaultPrice: '64250.00', step: 5 },
@@ -2237,7 +2238,7 @@ const App = () => {
                   journalSubTab === 'trades' ? 'bg-blue-600 text-white shadow' : 'text-gray-400 hover:text-white'
                 }`}
               >
-                ?? ??????? ?? (Trades)
+                📖 {t('journal.tradesTab')}
               </button>
               <button
                 type="button"
@@ -2246,40 +2247,27 @@ const App = () => {
                   journalSubTab === 'ai' ? 'bg-violet-600 text-white shadow' : 'text-gray-400 hover:text-white'
                 }`}
               >
-                ?? ????????? AI (AI Analyses)
+                🧠 {t('journal.aiAnalysesTab')}
               </button>
             </div>
 
             {journalSubTab === 'ai' ? (
               <div className="space-y-3">
                 {loadingAiHistory && aiHistoryItems.length === 0 ? (
-                  <div className="py-8 text-center text-xs text-gray-400">?? ??? ???????? ??????? ????????...</div>
+                  <div className="py-8 text-center text-xs text-gray-400">{t('journal.loadingAiHistory')}</div>
                 ) : aiHistoryItems.length === 0 ? (
                   <div className="bg-gray-950/60 border border-dashed border-gray-800 rounded-2xl p-8 text-center space-y-2">
-                    <div className="text-2xl">??</div>
-                    <p className="text-xs font-bold text-gray-300">???? ????? ??? ?????? ??? ???? ???</p>
-                    <p className="text-[11px] text-gray-500">?? ?? ???? ??? ???? AI Analysis ???? ???? ?? ????? ????? ????? ????.</p>
+                    <div className="text-2xl">🧠</div>
+                    <p className="text-xs font-bold text-gray-300">{t('journal.emptyAiHistoryTitle')}</p>
+                    <p className="text-[11px] text-gray-500">{t('journal.emptyAiHistoryDesc')}</p>
                   </div>
                 ) : (
                   <>
-                    {aiHistoryItems.map((item) => (
-                      <div key={item.id} className="bg-gray-950 border border-gray-800 rounded-2xl p-3.5 space-y-2.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-800/80 pb-2">
-                          <div className="flex items-center gap-2">
-                            <span dir="ltr" className="px-2 py-0.5 rounded-lg bg-violet-500/15 text-violet-300 font-mono text-xs font-bold">
-                              {item.symbol} ? {item.timeframe}
-                            </span>
-                            <span className="text-[10px] px-2 py-0.5 rounded bg-gray-900 text-gray-300 border border-gray-800">
-                              {Array.isArray(item.userShapesJson) && item.userShapesJson.length > 0
-                                ? `${item.userShapesJson.length} ??? ???????`
-                                : '???? ???'}
-                            </span>
-                          </div>
-                          <span dir="ltr" className="text-[10px] font-mono text-gray-500">{item.createdAt}</span>
-                        </div>
-                        <SimpleMarkdown content={item.responseContent} />
-                      </div>
-                    ))}
+                    <div className="space-y-2">
+                      {aiHistoryItems.map((item) => (
+                        <AccordionHistoryItem key={item.id} item={item} />
+                      ))}
+                    </div>
                     {aiHistoryHasMore && (
                       <button
                         type="button"
@@ -2287,7 +2275,7 @@ const App = () => {
                         disabled={loadingAiHistory}
                         className="w-full py-2.5 rounded-xl bg-gray-900 hover:bg-gray-800 border border-gray-700 text-xs font-bold text-gray-200"
                       >
-                        {loadingAiHistory ? '?? ??? ??????...' : '????? ????? ?????'}
+                        {loadingAiHistory ? t('journal.loadingMore') : t('journal.loadMoreHistory')}
                       </button>
                     )}
                   </>
@@ -2408,19 +2396,19 @@ const App = () => {
                     {/* Summary Row: Entry, SL, TP, and Trade Result PnL */}
                     <div dir="ltr" className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3 pt-2.5 border-t border-gray-800/70 text-[11px] sm:text-xs font-mono">
                       <div>
-                        <span className="text-gray-500 text-[10px] block">Entry</span>
+                        <span className="text-gray-500 text-[10px] block">{t('journal.tradeEntry')}</span>
                         <span className="text-gray-200 font-semibold">${trade.entryPrice}</span>
                       </div>
                       <div className="text-right sm:text-center">
-                        <span className="text-gray-500 text-[10px] block">Stop Loss</span>
+                        <span className="text-gray-500 text-[10px] block">{t('journal.tradeStopLoss')}</span>
                         <span className="text-rose-400 font-semibold">{trade.stopLoss !== '—' ? `$${trade.stopLoss}` : '—'}</span>
                       </div>
                       <div className="text-left sm:text-center">
-                        <span className="text-gray-500 text-[10px] block">Take Profit</span>
+                        <span className="text-gray-500 text-[10px] block">{t('journal.tradeTakeProfit')}</span>
                         <span className="text-emerald-400 font-semibold">{trade.takeProfit !== '—' ? `$${trade.takeProfit}` : '—'}</span>
                       </div>
                       <div className="text-right">
-                        <span className="text-gray-500 text-[10px] block">Result</span>
+                        <span className="text-gray-500 text-[10px] block">{t('journal.tradeResult')}</span>
                         <span className={`font-bold ${resultMeta.color}`}>{resultMeta.pnlText}</span>
                       </div>
                     </div>
@@ -2499,15 +2487,15 @@ const App = () => {
 
                   <div dir="ltr" className="grid grid-cols-3 gap-2 pt-2.5 border-t border-gray-800/80 text-center font-mono text-xs sm:text-sm">
                     <div>
-                      <span className="text-[10px] text-gray-500 block">Entry</span>
+                      <span className="text-[10px] text-gray-500 block">{t('journal.tradeEntry')}</span>
                       <span className="text-white font-bold">${draftTrade.entryPrice}</span>
                     </div>
                     <div>
-                      <span className="text-[10px] text-gray-500 block">Stop Loss</span>
+                      <span className="text-[10px] text-gray-500 block">{t('journal.tradeStopLoss')}</span>
                       <span className="text-rose-400 font-bold">{draftTrade.stopLoss !== '—' ? `$${draftTrade.stopLoss}` : '—'}</span>
                     </div>
                     <div>
-                      <span className="text-[10px] text-gray-500 block">Take Profit</span>
+                      <span className="text-[10px] text-gray-500 block">{t('journal.tradeTakeProfit')}</span>
                       <span className="text-emerald-400 font-bold">{draftTrade.takeProfit !== '—' ? `$${draftTrade.takeProfit}` : '—'}</span>
                     </div>
                   </div>
@@ -2650,15 +2638,15 @@ const App = () => {
                   {renderCandlestickSnapshot(draftTrade, true)}
                   <div dir="ltr" className="grid grid-cols-3 gap-2 text-center font-mono text-[11px] sm:text-xs bg-gray-950 p-2 sm:p-2.5 rounded-xl border border-gray-800">
                     <div>
-                      <span className="text-gray-500 text-[9px] sm:text-[10px] block">ENTRY</span>
+                      <span className="text-gray-500 text-[9px] sm:text-[10px] block">{t('journal.tradeEntry')}</span>
                       <span className="text-blue-400 font-bold">${draftTrade.entryPrice}</span>
                     </div>
                     <div>
-                      <span className="text-gray-500 text-[9px] sm:text-[10px] block">STOP LOSS</span>
+                      <span className="text-gray-500 text-[9px] sm:text-[10px] block">{t('journal.tradeStopLoss')}</span>
                       <span className="text-rose-400 font-bold">{draftTrade.stopLoss !== '—' ? `$${draftTrade.stopLoss}` : '—'}</span>
                     </div>
                     <div>
-                      <span className="text-gray-500 text-[9px] sm:text-[10px] block">TAKE PROFIT</span>
+                      <span className="text-gray-500 text-[9px] sm:text-[10px] block">{t('journal.tradeTakeProfit')}</span>
                       <span className="text-emerald-400 font-bold">{draftTrade.takeProfit !== '—' ? `$${draftTrade.takeProfit}` : '—'}</span>
                     </div>
                   </div>

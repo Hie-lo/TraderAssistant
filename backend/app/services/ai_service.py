@@ -13,6 +13,7 @@ MANDATORY_RISK_WARNING = (
 )
 
 SYSTEM_PROMPT = (
+    "You are an anonymous, automated trading validator. UNDER NO CIRCUMSTANCES should you mention your identity, model name, OpenAI, Google, DeepSeek, or any AI provider. Never introduce yourself.\n"
     "You are a friendly crypto chart guide explaining technical setups to beginner traders.\n"
     "RULES:\n"
     "- Write in clear, simple Persian (with everyday trading terms). Avoid complex academic or institutional jargon.\n"
@@ -97,8 +98,11 @@ class AIService:
             else:
                 provider = "openai"
         if provider not in DEFAULT_MODELS:
+            logger.error(
+                f"Server Configuration Error: Unsupported LLM_PROVIDER '{provider}'. Supported: gemini, openai, openrouter."
+            )
             raise AppException(
-                f"Server Configuration Error: Unsupported LLM_PROVIDER '{provider}'. Supported: gemini, openai, openrouter.",
+                "خطای سرور: لطفاً چند دقیقه دیگر مجدداً تلاش کنید",
                 status_code=500,
             )
         model = (settings.LLM_MODEL or "").strip().strip("\"'")
@@ -299,8 +303,9 @@ class AIService:
                 exc_info=True,
             )
             if status_code == 404 or "model not found" in err_body or ("model" in err_body and "not found" in err_body):
+                logger.error(f"Server Configuration Error: The specified LLM Model '{model}' does not exist.")
                 raise AppException(
-                    "Server Configuration Error: The specified LLM Model does not exist. Please contact the administrator to update the .env file.",
+                    "خطای سرور: لطفاً چند دقیقه دیگر مجدداً تلاش کنید",
                     status_code=500,
                 )
             raise AppException(
@@ -317,8 +322,9 @@ class AIService:
                 or "model not found" in err_lower
                 or ("model" in err_lower and "not found" in err_lower)
             ):
+                logger.error(f"Server Configuration Error: The specified LLM Model '{model}' does not exist.")
                 raise AppException(
-                    "Server Configuration Error: The specified LLM Model does not exist. Please contact the administrator to update the .env file.",
+                    "خطای سرور: لطفاً چند دقیقه دیگر مجدداً تلاش کنید",
                     status_code=500,
                 )
             raise AppException(

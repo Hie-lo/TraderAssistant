@@ -52,6 +52,6 @@ class GlobalErrorCatcherMiddleware(BaseHTTPMiddleware):
                 status_code=500,
                 content={
                     "success": False,
-                    "detail": f"خطای داخلی سرور رخ داد. کد پیگیری: #{trace_id}"
+                    "detail": f"خطای سرور: لطفاً چند دقیقه دیگر مجدداً تلاش کنید (کد پیگیری: #{trace_id})"
                 }
             )

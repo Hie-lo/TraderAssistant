@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../api/client';
+import { t } from '../locales';
 
 const formatDateFa = (iso) => {
   if (!iso) return '—';
@@ -412,7 +413,7 @@ export default function AdminCustomerPanel({
                           {u.role}
                         </span>
                         {u.status === 'BANNED' && (
-                          <span className="text-[10px] bg-rose-500/20 text-rose-400 px-1.5 py-0.5 rounded">BANNED</span>
+                          <span className="text-[10px] bg-rose-500/20 text-rose-400 px-1.5 py-0.5 rounded">{t('admin.bannedBadge')}</span>
                         )}
                       </div>
                       <span className="text-[10px] text-gray-500 font-mono block mt-0.5">
@@ -677,7 +678,7 @@ export default function AdminCustomerPanel({
               <div className="bg-gray-950 border border-gray-800 rounded-2xl p-3.5 sm:p-4 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <label className="text-xs font-bold text-gray-300">قالب پست کانال (Jinja2 + HTML)</label>
-                  <span className="text-[10px] text-gray-500 font-mono">Max 1024 chars</span>
+                  <span className="text-[10px] text-gray-500 font-mono">{t('admin.maxChars')}</span>
                 </div>
                 <textarea
                   dir="ltr"

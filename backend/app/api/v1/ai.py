@@ -235,7 +235,7 @@ async def analyze_superchart_with_ai(
         if int(db_user.ai_free_uses_today or 0) >= daily_limit:
             raise HTTPException(
                 status_code=403,
-                detail=f"Quota Exceeded: سهمیه رایگان روزانه تحلیل هوشمند ({daily_limit} مورد در روز) به پایان رسیده است.",
+                detail=f"سهمیه رایگان روزانه تحلیل هوشمند ({daily_limit} مورد در روز) به پایان رسیده است.",
             )
         db_user.ai_free_uses_today = int(db_user.ai_free_uses_today or 0) + 1
         charge_mode = "free"
@@ -243,7 +243,7 @@ async def analyze_superchart_with_ai(
         if int(db_user.ai_tokens or 0) <= 0:
             raise HTTPException(
                 status_code=402,
-                detail="Insufficient AI Tokens: توکن هوش مصنوعی شما کافی نیست. لطفاً بسته توکن تهیه کنید.",
+                detail="توکن هوش مصنوعی شما کافی نیست. لطفاً بسته توکن تهیه کنید.",
             )
         db_user.ai_tokens = int(db_user.ai_tokens or 0) - 1
         charge_mode = "token"

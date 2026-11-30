@@ -230,17 +230,29 @@ async def test_ssti_sandbox_rate_limits_and_receipt_protection():
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 
-    # 4. Global 500 handler never leaks Python traceback or exception message to client
+    # 4. Global 500 & SQLAlchemy error handlers never leak Python traceback, SQL strings, or English internal messages
     from starlette.requests import Request as StarletteRequest
-    from app.main import global_exception_handler
+    from sqlalchemy.exc import IntegrityError
+    from app.main import global_exception_handler, sqlalchemy_exception_handler
 
     scope = {"type": "http", "method": "GET", "path": "/boom", "query_string": b"", "headers": []}
     resp = await global_exception_handler(StarletteRequest(scope), RuntimeError("DB_PASSWORD_LEAK_SECRET"))
     assert resp.status_code == 500
     body_text = resp.body.decode("utf-8")
-    assert "Internal Server Error" in body_text
+    assert "خطای سرور: لطفاً چند دقیقه دیگر مجدداً تلاش کنید" in body_text
+    assert "Internal Server Error" not in body_text
     assert "DB_PASSWORD_LEAK_SECRET" not in body_text
     assert "Traceback" not in body_text
+
+    sql_resp = await sqlalchemy_exception_handler(
+        StarletteRequest(scope),
+        IntegrityError("INSERT INTO users", {}, Exception("duplicate key value violates unique constraint")),
+    )
+    assert sql_resp.status_code == 500
+    sql_body = sql_resp.body.decode("utf-8")
+    assert "خطای سرور: لطفاً چند دقیقه دیگر مجدداً تلاش کنید" in sql_body
+    assert "IntegrityError" not in sql_body
+    assert "duplicate key" not in sql_body
 
 
 @pytest.mark.asyncio
@@ -395,7 +407,12 @@ async def test_ai_chart_validator_vip_gating_ratelimit_and_failsafe(monkeypatch)
             assert r_app_pack.json()["creditedAiTokens"] == 100
             assert r_app_pack.json()["aiTokens"] == 150
 
-            # 6. HTTP 404 Model Not Found -> HTTP 500 Server Configuration Error + refund (150 -> 150)
+            # Verify anonymous LLM identity directive in SYSTEM_PROMPT
+            from app.services.ai_service import SYSTEM_PROMPT
+            assert "anonymous, automated trading validator" in SYSTEM_PROMPT
+            assert "UNDER NO CIRCUMSTANCES should you mention your identity" in SYSTEM_PROMPT
+
+            # 6. HTTP 404 Model Not Found -> sanitized Persian HTTP 500 + refund (150 -> 150)
             app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(id=uid_vip, first_name="VipAI", role="VIP")
             async def model_404_post(self, url, *args, **kwargs):
                 if "openai.com" in str(url):
@@ -407,7 +424,8 @@ async def test_ai_chart_validator_vip_gating_ratelimit_and_failsafe(monkeypatch)
             monkeypatch.setattr(httpx.AsyncClient, "post", model_404_post)
             r_404_model = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
             assert r_404_model.status_code == 500
-            assert "Server Configuration Error: The specified LLM Model does not exist." in r_404_model.json()["detail"]
+            assert "خطای سرور: لطفاً چند دقیقه دیگر مجدداً تلاش کنید" in r_404_model.json()["detail"]
+            assert "Server Configuration Error" not in r_404_model.json()["detail"]
             assert (await ac.get("/api/v1/ai/balance")).json()["aiTokens"] == 150
 
             # 7. VIP LLM timeout refunds token (150 -> 149 -> 150), success keeps 149
@@ -457,7 +475,8 @@ async def test_ai_chart_validator_vip_gating_ratelimit_and_failsafe(monkeypatch)
             monkeypatch.setattr(settings, "LLM_MODEL", "gemini-missing")
             r_gem_404 = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
             assert r_gem_404.status_code == 500
-            assert "Server Configuration Error: The specified LLM Model does not exist." in r_gem_404.json()["detail"]
+            assert "خطای سرور: لطفاً چند دقیقه دیگر مجدداً تلاش کنید" in r_gem_404.json()["detail"]
+            assert "Server Configuration Error" not in r_gem_404.json()["detail"]
             assert (await ac.get("/api/v1/ai/balance")).json()["aiTokens"] == 149
 
             monkeypatch.setattr(settings, "LLM_MODEL", "gemini-1.5-flash")

@@ -4,12 +4,14 @@ import uuid
 import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from aiogram.exceptions import TelegramConflictError
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
 from app.core.exceptions import AppException
@@ -205,23 +207,48 @@ async def app_exception_handler(request: Request, exc: AppException):
     )
 
 
-@app.exception_handler(Exception)
-async def global_exception_handler(request: Request, exc: Exception):
-    trace_id = uuid.uuid4().hex[:8]
-    logger.exception(f"Unhandled FastAPI exception [#{trace_id}] on {request.method} {request.url.path}: {exc}")
-    asyncio.create_task(
-        TelegramLogNotifier.notify_admin_channel(
-            trace_id=trace_id,
-            section=f"API / {request.method} {request.url.path}",
-            exc=exc,
-            user_info=f"IP: {request.client.host if request.client else 'Unknown'}",
-            extra_info=f"Query: {request.url.query}",
-        )
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    logger.warning(f"Request validation error on {request.method} {request.url.path}: {exc.errors()}")
+    return JSONResponse(
+        status_code=422,
+        content={"success": False, "detail": "اطلاعات ارسالی نامعتبر است. لطفاً ورودی‌ها را بررسی کرده و دوباره تلاش کنید."},
     )
+
+
+def _sanitized_server_error_response(request: Request, exc: Exception, error_label: str) -> JSONResponse:
+    """Log detailed English diagnostics server-side while returning a generic Persian error to clients."""
+    trace_id = uuid.uuid4().hex[:8]
+    logger.exception(f"{error_label} [#{trace_id}] on {request.method} {request.url.path}: {exc}")
+    try:
+        asyncio.create_task(
+            TelegramLogNotifier.notify_admin_channel(
+                trace_id=trace_id,
+                section=f"API / {request.method} {request.url.path}",
+                exc=exc,
+                user_info=f"IP: {request.client.host if request.client else 'Unknown'}",
+                extra_info=f"Query: {request.url.query}",
+            )
+        )
+    except RuntimeError:
+        pass
     return JSONResponse(
         status_code=500,
-        content={"success": False, "detail": f"Internal Server Error (Ref #{trace_id})"},
+        content={
+            "success": False,
+            "detail": f"خطای سرور: لطفاً چند دقیقه دیگر مجدداً تلاش کنید (کد پیگیری: #{trace_id})",
+        },
     )
+
+
+@app.exception_handler(SQLAlchemyError)
+async def sqlalchemy_exception_handler(request: Request, exc: SQLAlchemyError):
+    return _sanitized_server_error_response(request, exc, "Database error")
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    return _sanitized_server_error_response(request, exc, "Unhandled FastAPI exception")
 
 
 # Global Error Handler Middleware

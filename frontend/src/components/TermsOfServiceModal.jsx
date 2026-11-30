@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { t } from '../locales';
 
 const EXACT_TOS_TEXT =
   '⚠️ قوانین و سلب مسئولیت: ۱. هیچیک از خروجیهای هوش مصنوعی و دادههای این پلتفرم «مشاوره مالی یا سیگنال خرید و فروش» نیستند و صرفاً جنبه آموزشی دارند. ۲. بازار رمزارزها دارای ریسک شدید است و مسئولیت ۱۰۰٪ تمامی سود و زیانهای ناشی از استفاده از این ابزار بر عهده شخص کاربر میباشد. ۳. پلتفرم هیچگونه تضمینی در قبال دقت تحلیلها، قطعی سرور، یا اختلالات API صرافیها ارائه نمیدهد. با تایید این متن، حق هرگونه شکایت قانونی و ادعای خسارت را از خود سلب میکنید.';
@@ -17,7 +18,7 @@ export default function TermsOfServiceModal({ isOpen, onAccept }) {
     try {
       await onAccept();
     } catch (err) {
-      setErrorMsg(err?.message || 'خطا در ثبت تأیید قوانین. لطفاً دوباره تلاش کنید.');
+      setErrorMsg(err?.message || t('tos.submitError'));
     } finally {
       setIsSubmitting(false);
     }
@@ -55,7 +56,7 @@ export default function TermsOfServiceModal({ isOpen, onAccept }) {
             className="w-4 h-4 rounded border-amber-500/60 bg-gray-950 accent-amber-400 shrink-0"
           />
           <span className="text-xs font-bold text-gray-200">
-            متن فوق را مطالعه کردم و می‌پذیرم (I Understand and Agree)
+            {t('tos.agreeCheckbox')}
           </span>
         </label>
 
@@ -75,7 +76,7 @@ export default function TermsOfServiceModal({ isOpen, onAccept }) {
               : 'bg-gray-800 text-gray-500 cursor-not-allowed'
           }`}
         >
-          {isSubmitting ? 'در حال ثبت تأیید...' : 'ورود به پلتفرم (Enter)'}
+          {isSubmitting ? t('tos.submittingButton') : t('tos.enterButton')}
         </button>
       </div>
     </div>
