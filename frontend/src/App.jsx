@@ -5,6 +5,8 @@ import AdminCustomerPanel from './components/AdminCustomerPanel';
 import VipWelcomeModal, { VIP_WELCOME_DISMISSED_KEY } from './components/VipWelcomeModal';
 import VipChartOverlay from './components/VipChartOverlay';
 import SuperchartView from './components/SuperchartView';
+import TermsOfServiceModal from './components/TermsOfServiceModal';
+import SimpleMarkdown from './components/SimpleMarkdown';
 
 const FALLBACK_PAIRS = [
   { symbol: 'BTCUSDT', label: 'BTC / USDT', base: 'BTC', icon: '\u20bf', color: 'text-yellow-500 bg-yellow-500/10', defaultPrice: '64250.00', step: 5 },
@@ -152,7 +154,13 @@ const App = () => {
   const [bootstrapLoaded, setBootstrapLoaded] = useState(false);
   const [isVipWelcomeOpen, setIsVipWelcomeOpen] = useState(false);
   const [aiFreeUsesToday, setAiFreeUsesToday] = useState(0);
+  const [aiDailyFreeLimit, setAiDailyFreeLimit] = useState(5);
   const [aiTokens, setAiTokens] = useState(0);
+  const [hasAcceptedTos, setHasAcceptedTos] = useState(true);
+  const [journalSubTab, setJournalSubTab] = useState('trades');
+  const [aiHistoryItems, setAiHistoryItems] = useState([]);
+  const [aiHistoryHasMore, setAiHistoryHasMore] = useState(false);
+  const [loadingAiHistory, setLoadingAiHistory] = useState(false);
   const [adminSlotMode, setAdminSlotMode] = useState('admin');
   const [isAdminDrawerOpen, setIsAdminDrawerOpen] = useState(false);
   const [isRegeneratingChart, setIsRegeneratingChart] = useState(false);
@@ -281,8 +289,14 @@ const App = () => {
         if (typeof data.user?.aiFreeUsesToday === 'number') {
           setAiFreeUsesToday(data.user.aiFreeUsesToday);
         }
+        if (typeof data.user?.aiDailyFreeLimit === 'number') {
+          setAiDailyFreeLimit(data.user.aiDailyFreeLimit);
+        }
         if (typeof data.user?.aiTokens === 'number') {
           setAiTokens(data.user.aiTokens);
+        }
+        if (typeof data.user?.hasAcceptedTos === 'boolean') {
+          setHasAcceptedTos(data.user.hasAcceptedTos);
         }
         if (data.vipConfig) {
           setVipConfig(data.vipConfig);
@@ -356,6 +370,26 @@ const App = () => {
   const handleTickerMouseUpOrLeave = () => {
     isDraggingTickerRef.current = false;
   };
+
+  const loadAiHistoryPage = async (offsetVal = 0, append = false) => {
+    setLoadingAiHistory(true);
+    try {
+      const res = await api.getAiHistory(15, offsetVal);
+      const list = Array.isArray(res?.items) ? res.items : [];
+      setAiHistoryItems((prev) => (append ? [...prev, ...list] : list));
+      setAiHistoryHasMore(Boolean(res?.hasMore));
+    } catch (err) {
+      console.warn('Failed to load AI analysis history:', err);
+    } finally {
+      setLoadingAiHistory(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'journal' && journalSubTab === 'ai' && hasAcceptedTos) {
+      loadAiHistoryPage(0, false);
+    }
+  }, [activeTab, journalSubTab, hasAcceptedTos]);
 
   // --- Fetch Admin Channel Template When Admin Tab Opens ---
   useEffect(() => {
@@ -2195,6 +2229,72 @@ const App = () => {
               </div>
             </div>
 
+            <div className="grid grid-cols-2 gap-1.5 bg-gray-950 p-1 rounded-xl border border-gray-800">
+              <button
+                type="button"
+                onClick={() => setJournalSubTab('trades')}
+                className={`py-2 rounded-lg text-xs font-bold transition-all ${
+                  journalSubTab === 'trades' ? 'bg-blue-600 text-white shadow' : 'text-gray-400 hover:text-white'
+                }`}
+              >
+                ?? ??????? ?? (Trades)
+              </button>
+              <button
+                type="button"
+                onClick={() => setJournalSubTab('ai')}
+                className={`py-2 rounded-lg text-xs font-bold transition-all ${
+                  journalSubTab === 'ai' ? 'bg-violet-600 text-white shadow' : 'text-gray-400 hover:text-white'
+                }`}
+              >
+                ?? ????????? AI (AI Analyses)
+              </button>
+            </div>
+
+            {journalSubTab === 'ai' ? (
+              <div className="space-y-3">
+                {loadingAiHistory && aiHistoryItems.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-gray-400">?? ??? ???????? ??????? ????????...</div>
+                ) : aiHistoryItems.length === 0 ? (
+                  <div className="bg-gray-950/60 border border-dashed border-gray-800 rounded-2xl p-8 text-center space-y-2">
+                    <div className="text-2xl">??</div>
+                    <p className="text-xs font-bold text-gray-300">???? ????? ??? ?????? ??? ???? ???</p>
+                    <p className="text-[11px] text-gray-500">?? ?? ???? ??? ???? AI Analysis ???? ???? ?? ????? ????? ????? ????.</p>
+                  </div>
+                ) : (
+                  <>
+                    {aiHistoryItems.map((item) => (
+                      <div key={item.id} className="bg-gray-950 border border-gray-800 rounded-2xl p-3.5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-800/80 pb-2">
+                          <div className="flex items-center gap-2">
+                            <span dir="ltr" className="px-2 py-0.5 rounded-lg bg-violet-500/15 text-violet-300 font-mono text-xs font-bold">
+                              {item.symbol} ? {item.timeframe}
+                            </span>
+                            <span className="text-[10px] px-2 py-0.5 rounded bg-gray-900 text-gray-300 border border-gray-800">
+                              {Array.isArray(item.userShapesJson) && item.userShapesJson.length > 0
+                                ? `${item.userShapesJson.length} ??? ???????`
+                                : '???? ???'}
+                            </span>
+                          </div>
+                          <span dir="ltr" className="text-[10px] font-mono text-gray-500">{item.createdAt}</span>
+                        </div>
+                        <SimpleMarkdown content={item.responseContent} />
+                      </div>
+                    ))}
+                    {aiHistoryHasMore && (
+                      <button
+                        type="button"
+                        onClick={() => loadAiHistoryPage(aiHistoryItems.length, true)}
+                        disabled={loadingAiHistory}
+                        className="w-full py-2.5 rounded-xl bg-gray-900 hover:bg-gray-800 border border-gray-700 text-xs font-bold text-gray-200"
+                      >
+                        {loadingAiHistory ? '?? ??? ??????...' : '????? ????? ?????'}
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            ) : (
+            <>
             <div className="flex justify-between items-center px-1">
               <h2 className="text-xs sm:text-sm font-bold text-gray-300">لیست معاملات شما</h2>
               <span className="text-[10px] sm:text-xs text-gray-500">برای مشاهده چارت و یادداشت کلیک کنید</span>
@@ -2329,6 +2429,8 @@ const App = () => {
               })
             )}
             </div>
+            </>
+            )}
           </div>
         )}
 
@@ -2919,10 +3021,12 @@ const App = () => {
               initialSymbol={selectedPair?.symbol || 'BTCUSDT'}
               userRole={userRole}
               initialAiFreeUsesToday={aiFreeUsesToday}
+              initialAiDailyFreeLimit={aiDailyFreeLimit}
               initialAiTokens={aiTokens}
-              onAiBalanceChange={(usedToday, tokens) => {
+              onAiBalanceChange={(usedToday, tokens, limitVal) => {
                 if (typeof usedToday === 'number') setAiFreeUsesToday(usedToday);
                 if (typeof tokens === 'number') setAiTokens(tokens);
+                if (typeof limitVal === 'number') setAiDailyFreeLimit(limitVal);
               }}
               onOpenVipModal={() => { setVipModalMode('vip'); setIsVipModalOpen(true); }}
               onOpenTokenCheckout={() => { setVipModalMode('tokens'); setIsVipModalOpen(true); }}
@@ -3082,6 +3186,14 @@ const App = () => {
         </div>
 
       </div>
+
+      <TermsOfServiceModal
+        isOpen={bootstrapLoaded && !hasAcceptedTos}
+        onAccept={async () => {
+          await api.acceptTos();
+          setHasAcceptedTos(true);
+        }}
+      />
 
       <VipWelcomeModal
         isOpen={isVipWelcomeOpen}

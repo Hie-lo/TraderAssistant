@@ -47,6 +47,10 @@ async def test_bootstrap_endpoint():
 async def test_trades_crud_flow():
     headers = {"X-Telegram-Init-Data": "DEV_MOCK_USER"}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        tos_res = await ac.post("/api/v1/users/accept-tos", headers=headers)
+        assert tos_res.status_code == 200
+        assert tos_res.json()["hasAcceptedTos"] is True
+
         # 1. Create a trade
         payload = {
             "pair": "BTC / USDT",
@@ -119,6 +123,7 @@ async def test_trades_crud_flow():
 async def test_strategies_flow():
     headers = {"X-Telegram-Init-Data": "DEV_MOCK_USER"}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        await ac.post("/api/v1/users/accept-tos", headers=headers)
         # 1. Add custom strategy
         res = await ac.post("/api/v1/strategies", json={"name": "تست استراتژی هوشمند"}, headers=headers)
         assert res.status_code == 201
@@ -162,6 +167,7 @@ async def test_admin_channel_template_and_publish_flow(monkeypatch):
     monkeypatch.setattr(channel_service.bot, "edit_message_caption", mock_edit_caption)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        await ac.post("/api/v1/users/accept-tos", headers=headers)
         # 1. Invalid Jinja2 template rejected with 400
         bad_res = await ac.put(
             "/api/admin/template",

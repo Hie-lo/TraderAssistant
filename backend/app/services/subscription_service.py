@@ -28,12 +28,16 @@ class SubscriptionService:
     @classmethod
     def get_vip_public_config(cls) -> Dict[str, Any]:
         prices = DynamicConfig.get("vip_prices", {"1": 290000, "3": 750000, "6": 1350000})
-        bundled = DynamicConfig.get("vip_bundled_ai_tokens", cls.DEFAULT_BUNDLED_TOKENS)
+        base_bundle = int(DynamicConfig.get("vip_bundle_tokens", 50))
+        bundled_raw = DynamicConfig.get("vip_bundled_ai_tokens", cls.DEFAULT_BUNDLED_TOKENS)
+        bundled = dict(bundled_raw) if isinstance(bundled_raw, dict) else dict(cls.DEFAULT_BUNDLED_TOKENS)
+        bundled["1"] = base_bundle
         packs = DynamicConfig.get("ai_token_packs", cls.DEFAULT_TOKEN_PACKS)
         return {
             "adminCardNumber": str(DynamicConfig.get("admin_card_number", "6037-9911-0000-0000")),
             "adminCardName": str(DynamicConfig.get("admin_card_name", "مدیر سیستم")),
             "vipPrices": prices,
+            "vipBundleTokens": base_bundle,
             "vipBundledAiTokens": bundled,
             "aiTokenPacks": packs,
         }
@@ -79,12 +83,15 @@ class SubscriptionService:
             dur = int(plan_duration or 0)
             if dur not in cls.VALID_PLANS:
                 raise BusinessValidationError("مدت اشتراک انتخابی معتبر نیست (فقط ۱، ۳ یا ۶ ماهه).")
-            bundled_map = DynamicConfig.get("vip_bundled_ai_tokens", cls.DEFAULT_BUNDLED_TOKENS)
-            token_amount = int(
-                (bundled_map.get(str(dur)) or bundled_map.get(dur) or 0)
-                if isinstance(bundled_map, dict)
-                else 0
-            )
+            if dur == 1:
+                token_amount = int(DynamicConfig.get("vip_bundle_tokens", 50))
+            else:
+                bundled_map = DynamicConfig.get("vip_bundled_ai_tokens", cls.DEFAULT_BUNDLED_TOKENS)
+                token_amount = int(
+                    (bundled_map.get(str(dur)) or bundled_map.get(dur) or 0)
+                    if isinstance(bundled_map, dict)
+                    else 0
+                )
             stored_duration = dur
         else:
             raise BusinessValidationError("نوع پرداخت نامعتبر است.")
@@ -144,13 +151,16 @@ class SubscriptionService:
             user.role = "ADMIN" if user.role == "ADMIN" else "VIP"
             user.subscription_end_date = new_end
 
-            bundled_map = DynamicConfig.get("vip_bundled_ai_tokens", cls.DEFAULT_BUNDLED_TOKENS)
-            default_bundled = (
-                (bundled_map.get(str(payment.plan_duration)) or bundled_map.get(payment.plan_duration) or 0)
-                if isinstance(bundled_map, dict)
-                else 0
-            )
-            credited_tokens = max(0, int(getattr(payment, "token_amount", 0) or default_bundled))
+            if payment.plan_duration == 1:
+                default_bundled = int(DynamicConfig.get("vip_bundle_tokens", 50))
+            else:
+                bundled_map = DynamicConfig.get("vip_bundled_ai_tokens", cls.DEFAULT_BUNDLED_TOKENS)
+                default_bundled = (
+                    (bundled_map.get(str(payment.plan_duration)) or bundled_map.get(payment.plan_duration) or 0)
+                    if isinstance(bundled_map, dict)
+                    else 0
+                )
+            credited_tokens = max(0, int(default_bundled or getattr(payment, "token_amount", 0) or 0))
             user.ai_tokens = int(user.ai_tokens or 0) + credited_tokens
 
         payment.status = "APPROVED"

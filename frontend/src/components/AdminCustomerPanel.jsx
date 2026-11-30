@@ -38,6 +38,9 @@ export default function AdminCustomerPanel({
   const [price1m, setPrice1m] = useState('290000');
   const [price3m, setPrice3m] = useState('750000');
   const [price6m, setPrice6m] = useState('1350000');
+  const [aiDailyFreeLimit, setAiDailyFreeLimit] = useState('5');
+  const [vipBundleTokens, setVipBundleTokens] = useState('50');
+  const [savingAiSettings, setSavingAiSettings] = useState(false);
   const [adminToast, setAdminToast] = useState(null);
 
   const loadPayments = async (filterVal = paymentFilter) => {
@@ -66,13 +69,20 @@ export default function AdminCustomerPanel({
 
   const loadVipConfig = async () => {
     try {
-      const res = await api.getVipPlans();
+      const [res, aiCfg] = await Promise.all([
+        api.getVipPlans(),
+        api.getAiSettings().catch(() => null),
+      ]);
       setCardNumber(res.adminCardNumber || '');
       setCardName(res.adminCardName || '');
       const prices = res.vipPrices || {};
       setPrice1m(String(prices['1'] ?? prices[1] ?? 290000));
       setPrice3m(String(prices['3'] ?? prices[3] ?? 750000));
       setPrice6m(String(prices['6'] ?? prices[6] ?? 1350000));
+      if (aiCfg) {
+        setAiDailyFreeLimit(String(aiCfg.aiDailyFreeLimit ?? 5));
+        setVipBundleTokens(String(aiCfg.vipBundleTokens ?? 50));
+      }
     } catch (err) {
       console.warn('Failed to load VIP config:', err);
     }
@@ -182,6 +192,24 @@ export default function AdminCustomerPanel({
       setAdminToast({ type: 'success', msg: 'اطلاعات کارت بانکی و تعرفه‌های VIP ذخیره شدند.' });
     } catch (err) {
       setAdminToast({ type: 'error', msg: err.message });
+    }
+  };
+
+  const handleSaveAiSettings = async () => {
+    setAdminToast(null);
+    setSavingAiSettings(true);
+    try {
+      const res = await api.updateAiSettings({
+        aiDailyFreeLimit: Math.max(0, parseInt(aiDailyFreeLimit, 10) || 0),
+        vipBundleTokens: Math.max(0, parseInt(vipBundleTokens, 10) || 0),
+      });
+      setAiDailyFreeLimit(String(res.aiDailyFreeLimit));
+      setVipBundleTokens(String(res.vipBundleTokens));
+      setAdminToast({ type: 'success', msg: 'تنظیمات سهمیه رایگان و توکن هدیه VIP ذخیره شد.' });
+    } catch (err) {
+      setAdminToast({ type: 'error', msg: err.message || 'خطا در ذخیره تنظیمات هوش مصنوعی' });
+    } finally {
+      setSavingAiSettings(false);
     }
   };
 
@@ -587,6 +615,43 @@ export default function AdminCustomerPanel({
               className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-gray-950 font-bold text-xs transition-colors"
             >
               ذخیره اطلاعات کارت و قیمت‌های VIP
+            </button>
+          </div>
+
+          {/* AI & Economy Settings */}
+          <div className="bg-gray-950 border border-violet-500/30 rounded-2xl p-3.5 sm:p-4 space-y-3">
+            <h3 className="text-xs font-extrabold text-violet-300">🧠 تنظیمات هوش مصنوعی و اقتصاد توکن (AI & Economy Settings)</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="text-[10px] text-gray-400 block mb-1">سهمیه رایگان روزانه کاربران عادی (ai_daily_free_limit)</label>
+                <input
+                  dir="ltr"
+                  type="number"
+                  min="0"
+                  value={aiDailyFreeLimit}
+                  onChange={(e) => setAiDailyFreeLimit(e.target.value)}
+                  className="w-full bg-gray-900 border border-gray-700 rounded-xl px-3 py-2 text-xs font-mono text-white outline-none focus:border-violet-500"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] text-gray-400 block mb-1">توکن هدیه اشتراک ۱ ماهه VIP (vip_bundle_tokens)</label>
+                <input
+                  dir="ltr"
+                  type="number"
+                  min="0"
+                  value={vipBundleTokens}
+                  onChange={(e) => setVipBundleTokens(e.target.value)}
+                  className="w-full bg-gray-900 border border-gray-700 rounded-xl px-3 py-2 text-xs font-mono text-white outline-none focus:border-violet-500"
+                />
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleSaveAiSettings}
+              disabled={savingAiSettings}
+              className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-60 text-white font-bold text-xs transition-colors"
+            >
+              {savingAiSettings ? 'در حال ذخیره...' : 'ذخیره تنظیمات هوش مصنوعی و توکن'}
             </button>
           </div>
 

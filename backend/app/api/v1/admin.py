@@ -24,6 +24,7 @@ from app.schemas.admin_schema import (
     ChannelTemplateSchema,
     ManualVipEditSchema,
     VipSettingsUpdateSchema,
+    AiEconomySettingsSchema,
 )
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
@@ -271,3 +272,39 @@ async def update_vip_settings(
     await AdminService.update_dynamic_config(db, admin_user.id, "admin_card_name", payload.admin_card_name.strip())
     await AdminService.update_dynamic_config(db, admin_user.id, "vip_prices", payload.vip_prices)
     return {"success": True, **SubscriptionService.get_vip_public_config()}
+
+
+@router.get("/ai-settings", response_model=AiEconomySettingsSchema)
+async def get_ai_economy_settings(
+    admin_user: AuthenticatedUser = Depends(require_admin),
+):
+    """Returns dynamic AI economy settings (daily free quota & VIP bundle tokens)."""
+    return AiEconomySettingsSchema(
+        ai_daily_free_limit=int(DynamicConfig.get("ai_daily_free_limit", 5)),
+        vip_bundle_tokens=int(DynamicConfig.get("vip_bundle_tokens", 50)),
+    )
+
+
+@router.put("/ai-settings")
+async def update_ai_economy_settings(
+    payload: AiEconomySettingsSchema,
+    admin_user: AuthenticatedUser = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Dynamically updates AI daily free quota and VIP 1-month bundled tokens in PostgreSQL & RAM."""
+    await AdminService.update_dynamic_config(
+        db, admin_user.id, "ai_daily_free_limit", int(payload.ai_daily_free_limit)
+    )
+    await AdminService.update_dynamic_config(
+        db, admin_user.id, "vip_bundle_tokens", int(payload.vip_bundle_tokens)
+    )
+    current_bundled = dict(
+        DynamicConfig.get("vip_bundled_ai_tokens", SubscriptionService.DEFAULT_BUNDLED_TOKENS)
+    )
+    current_bundled["1"] = int(payload.vip_bundle_tokens)
+    await AdminService.update_dynamic_config(db, admin_user.id, "vip_bundled_ai_tokens", current_bundled)
+    return {
+        "success": True,
+        "aiDailyFreeLimit": int(payload.ai_daily_free_limit),
+        "vipBundleTokens": int(payload.vip_bundle_tokens),
+    }

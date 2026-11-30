@@ -1,19 +1,24 @@
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_db, resolve_authoritative_role
+from app.core.dynamic_config import DynamicConfig
 from app.core.logger import logger
 from app.core.security import AuthenticatedUser
+from app.models.ai_history import AIAnalysisHistory
 from app.repositories.user_repo import UserRepository
 from app.schemas.common import CamelModel
 from app.services.ai_service import AIService
 
 router = APIRouter(prefix="/ai", tags=["AI Chart Validator"])
 
-FREE_DAILY_AI_LIMIT = 5
+
+def _get_daily_free_limit() -> int:
+    return max(0, int(DynamicConfig.get("ai_daily_free_limit", 5)))
 
 
 class CandleInputSchema(BaseModel):
@@ -48,7 +53,7 @@ class AnalyzeChartRequestSchema(CamelModel):
     symbol: str = Field(..., min_length=2, max_length=24)
     timeframe: str = Field(..., min_length=1, max_length=8)
     candles: List[CandleInputSchema] = Field(..., min_length=1, max_length=60)
-    shapes: List[ShapeInputSchema] = Field(..., min_length=1, max_length=50)
+    shapes: List[ShapeInputSchema] = Field(default_factory=list, max_length=50)
     indicators: List[IndicatorInputSchema] = Field(default_factory=list, max_length=20)
 
 
@@ -57,7 +62,9 @@ class AnalyzeChartResponseSchema(CamelModel):
     provider: str
     model: str
     is_fallback: bool
+    cached: bool = False
     ai_free_uses_today: int
+    ai_daily_free_limit: int
     ai_free_remaining_today: int
     ai_tokens: int
 
@@ -65,8 +72,24 @@ class AnalyzeChartResponseSchema(CamelModel):
 class AiBalanceResponseSchema(CamelModel):
     role: str
     ai_free_uses_today: int
+    ai_daily_free_limit: int
     ai_free_remaining_today: int
     ai_tokens: int
+
+
+class AiHistoryItemSchema(CamelModel):
+    id: int
+    symbol: str
+    timeframe: str
+    user_shapes_json: List[Any]
+    response_content: str
+    created_at: str
+
+
+class AiHistoryPageSchema(CamelModel):
+    items: List[AiHistoryItemSchema]
+    total: int
+    has_more: bool
 
 
 def _normalize_date(raw_date: Any) -> Optional[date]:
@@ -96,11 +119,12 @@ async def get_ai_quota_and_tokens(
     current_user: AuthenticatedUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Returns current user's DB-backed daily free AI uses and VIP token balance."""
+    """Returns current user's DB-backed daily free AI uses (with dynamic limit) and VIP token balance."""
     _, db_user = await _ensure_and_lock_user(db, current_user)
     effective_role = await resolve_authoritative_role(current_user, db)
     today = datetime.now(timezone.utc).date()
     last_reset = _normalize_date(db_user.ai_last_reset_date)
+    daily_limit = _get_daily_free_limit()
 
     used_today = int(db_user.ai_free_uses_today or 0)
     if last_reset is None or last_reset < today:
@@ -112,9 +136,48 @@ async def get_ai_quota_and_tokens(
     return AiBalanceResponseSchema(
         role=effective_role,
         ai_free_uses_today=used_today,
-        ai_free_remaining_today=max(0, FREE_DAILY_AI_LIMIT - used_today),
+        ai_daily_free_limit=daily_limit,
+        ai_free_remaining_today=max(0, daily_limit - used_today),
         ai_tokens=int(db_user.ai_tokens or 0),
     )
+
+
+@router.get("/history", response_model=AiHistoryPageSchema)
+async def list_ai_analysis_history(
+    limit: int = Query(20, ge=1, le=50),
+    offset: int = Query(0, ge=0),
+    symbol: Optional[str] = Query(None, max_length=24),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Returns paginated AI Chart Validator history strictly scoped to the authenticated user."""
+    base_filter = [AIAnalysisHistory.user_id == current_user.id]
+    if symbol and symbol.strip():
+        base_filter.append(AIAnalysisHistory.symbol == symbol.strip().upper())
+
+    total = int(
+        (await db.execute(select(func.count(AIAnalysisHistory.id)).where(*base_filter))).scalar_one() or 0
+    )
+    stmt = (
+        select(AIAnalysisHistory)
+        .where(*base_filter)
+        .order_by(AIAnalysisHistory.created_at.desc(), AIAnalysisHistory.id.desc())
+        .offset(offset)
+        .limit(limit)
+    )
+    rows = (await db.execute(stmt)).scalars().all()
+    items = [
+        AiHistoryItemSchema(
+            id=r.id,
+            symbol=r.symbol,
+            timeframe=r.timeframe,
+            user_shapes_json=r.user_shapes_json if isinstance(r.user_shapes_json, list) else [],
+            response_content=r.response_content,
+            created_at=r.created_at.strftime("%Y-%m-%d %H:%M") if r.created_at else "",
+        )
+        for r in rows
+    ]
+    return AiHistoryPageSchema(items=items, total=total, has_more=(offset + len(items)) < total)
 
 
 @router.post("/analyze-chart", response_model=AnalyzeChartResponseSchema)
@@ -124,26 +187,55 @@ async def analyze_superchart_with_ai(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    DB-backed AI Chart Validator allowing USER (5/day) and VIP/ADMIN (1 token/call)
-    with transactional pre-flight deduction and fail-safe refund on LLM errors.
+    DB-backed AI Chart Validator with conditional bare-chart caching (120s TTL, zero charge on hit),
+    dynamic admin quota limits, fail-safe refund, and persistent analysis history.
     """
+    norm_symbol = payload.symbol.strip().upper()
+    norm_tf = payload.timeframe.strip()
+    shapes_list = [s.model_dump() for s in payload.shapes]
+    daily_limit = _get_daily_free_limit()
+
     effective_role = await resolve_authoritative_role(current_user, db)
     repo, db_user = await _ensure_and_lock_user(db, current_user)
 
     today = datetime.now(timezone.utc).date()
     last_reset = _normalize_date(db_user.ai_last_reset_date)
-    charge_mode = "free"
 
-    # Pre-flight quota / token deduction committed before invoking external LLM
-    if effective_role == "USER":
-        if last_reset is None or last_reset < today:
-            db_user.ai_free_uses_today = 0
-            db_user.ai_last_reset_date = today
-        if int(db_user.ai_free_uses_today or 0) >= FREE_DAILY_AI_LIMIT:
+    # Reset daily counter on new day even before cache check so displayed remaining quota is accurate
+    if effective_role == "USER" and (last_reset is None or last_reset < today):
+        db_user.ai_free_uses_today = 0
+        db_user.ai_last_reset_date = today
+        await db.commit()
+
+    # Conditional Smart Cache: ONLY bare charts (len(shapes) == 0) are cached; cache hits consume 0 quota/tokens
+    if not shapes_list:
+        cached_result = AIService.get_cached_bare_analysis(norm_symbol, norm_tf)
+        if cached_result:
+            db.add(
+                AIAnalysisHistory(
+                    user_id=current_user.id,
+                    symbol=norm_symbol,
+                    timeframe=norm_tf,
+                    user_shapes_json=[],
+                    response_content=cached_result["analysis"],
+                )
+            )
             await db.commit()
+            used_today = int(db_user.ai_free_uses_today or 0)
+            return AnalyzeChartResponseSchema(
+                **cached_result,
+                ai_free_uses_today=used_today,
+                ai_daily_free_limit=daily_limit,
+                ai_free_remaining_today=max(0, daily_limit - used_today),
+                ai_tokens=int(db_user.ai_tokens or 0),
+            )
+
+    charge_mode = "free"
+    if effective_role == "USER":
+        if int(db_user.ai_free_uses_today or 0) >= daily_limit:
             raise HTTPException(
                 status_code=403,
-                detail="Quota Exceeded: سهمیه رایگان روزانه تحلیل هوشمند (۵ مورد در روز) به پایان رسیده است.",
+                detail=f"Quota Exceeded: سهمیه رایگان روزانه تحلیل هوشمند ({daily_limit} مورد در روز) به پایان رسیده است.",
             )
         db_user.ai_free_uses_today = int(db_user.ai_free_uses_today or 0) + 1
         charge_mode = "free"
@@ -158,13 +250,12 @@ async def analyze_superchart_with_ai(
 
     await db.commit()
 
-    # Fail-safe LLM execution with transactional charge rollback on any failure or empty answer
     try:
         result = await AIService.analyze_chart(
-            symbol=payload.symbol.strip().upper(),
-            timeframe=payload.timeframe.strip(),
+            symbol=norm_symbol,
+            timeframe=norm_tf,
             candles=[c.model_dump() for c in payload.candles[-50:]],
-            shapes=[s.model_dump() for s in payload.shapes],
+            shapes=shapes_list,
             indicators=[i.model_dump() for i in payload.indicators],
         )
         if not result or not str(result.get("analysis") or "").strip():
@@ -183,10 +274,22 @@ async def analyze_superchart_with_ai(
             logger.error(f"Critical: failed to refund AI charge for user {current_user.id}: {refund_exc}")
         raise
 
+    db.add(
+        AIAnalysisHistory(
+            user_id=current_user.id,
+            symbol=norm_symbol,
+            timeframe=norm_tf,
+            user_shapes_json=shapes_list,
+            response_content=result["analysis"],
+        )
+    )
+    await db.commit()
+
     used_today = int(db_user.ai_free_uses_today or 0)
     return AnalyzeChartResponseSchema(
         **result,
         ai_free_uses_today=used_today,
-        ai_free_remaining_today=max(0, FREE_DAILY_AI_LIMIT - used_today),
+        ai_daily_free_limit=daily_limit,
+        ai_free_remaining_today=max(0, daily_limit - used_today),
         ai_tokens=int(db_user.ai_tokens or 0),
     )

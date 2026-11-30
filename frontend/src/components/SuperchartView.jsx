@@ -15,10 +15,12 @@ import {
   SlidersHorizontal,
   Brain,
   Loader2,
+  History,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { chartStreamManager, normalizeCandlePayload } from '../services/ChartStreamManager';
 import CenteredModal from './CenteredModal';
+import SimpleMarkdown from './SimpleMarkdown';
 
 const TIMEFRAMES = [
   { id: '1m', label: '1m', period: { span: 1, type: 'minute' } },
@@ -225,6 +227,7 @@ const SuperchartView = ({
   initialSymbol = 'BTCUSDT',
   userRole = 'USER',
   initialAiFreeUsesToday = 0,
+  initialAiDailyFreeLimit = 5,
   initialAiTokens = 0,
   onAiBalanceChange,
   onOpenVipModal,
@@ -270,7 +273,11 @@ const SuperchartView = ({
   const [aiResult, setAiResult] = useState(null);
   const [aiToast, setAiToast] = useState(null);
   const [aiFreeUsesToday, setAiFreeUsesToday] = useState(initialAiFreeUsesToday);
+  const [aiDailyFreeLimit, setAiDailyFreeLimit] = useState(initialAiDailyFreeLimit);
   const [aiTokens, setAiTokens] = useState(initialAiTokens);
+  const [isRecentAiOpen, setIsRecentAiOpen] = useState(false);
+  const [recentAiItems, setRecentAiItems] = useState([]);
+  const [loadingRecentAi, setLoadingRecentAi] = useState(false);
   const aiToastTimerRef = useRef(null);
 
   const symbolRef = useRef(symbol);
@@ -969,6 +976,10 @@ const SuperchartView = ({
   }, [initialAiFreeUsesToday]);
 
   useEffect(() => {
+    setAiDailyFreeLimit(initialAiDailyFreeLimit);
+  }, [initialAiDailyFreeLimit]);
+
+  useEffect(() => {
     setAiTokens(initialAiTokens);
   }, [initialAiTokens]);
 
@@ -978,10 +989,12 @@ const SuperchartView = ({
       .then((res) => {
         if (!active || !res) return;
         const used = Number(res.aiFreeUsesToday ?? 0);
+        const dailyLimit = Number(res.aiDailyFreeLimit ?? initialAiDailyFreeLimit);
         const tokens = Number(res.aiTokens ?? 0);
         setAiFreeUsesToday(used);
+        setAiDailyFreeLimit(dailyLimit);
         setAiTokens(tokens);
-        onAiBalanceChange?.(used, tokens);
+        onAiBalanceChange?.(used, tokens, dailyLimit);
       })
       .catch(() => {
         // Ignore transient balance fetch errors; bootstrap fallback stays in place
@@ -1001,7 +1014,7 @@ const SuperchartView = ({
   }, []);
 
   const isFreeRole = userRole === 'USER';
-  const freeRemainingToday = Math.max(0, 5 - aiFreeUsesToday);
+  const freeRemainingToday = Math.max(0, aiDailyFreeLimit - aiFreeUsesToday);
   const aiBalanceText = isFreeRole
     ? `Free AI Analysis: ${freeRemainingToday} left today`
     : `AI Tokens: ${aiTokens}`;
@@ -1015,14 +1028,23 @@ const SuperchartView = ({
     }
   };
 
+  const handleOpenRecentAi = async () => {
+    setIsRecentAiOpen(true);
+    setLoadingRecentAi(true);
+    try {
+      const res = await api.getAiHistory(3, 0, symbol);
+      setRecentAiItems(Array.isArray(res?.items) ? res.items : []);
+    } catch (err) {
+      setRecentAiItems([]);
+      showAiToast(err?.message || 'خطا در دریافت تاریخچه تحلیل‌ها');
+    } finally {
+      setLoadingRecentAi(false);
+    }
+  };
+
   const handleAnalyzeWithAi = async () => {
     const chart = chartRef.current;
     if (!chart || isAnalyzingAi) return;
-
-    if (needsBuyTokens) {
-      handleBuyTokens();
-      return;
-    }
 
     const rawOverlays = chart.getOverlays?.() || [];
     const shapes = rawOverlays
@@ -1038,8 +1060,8 @@ const SuperchartView = ({
         })),
       }));
 
-    if (shapes.length === 0) {
-      showAiToast('Please draw at least one trendline or support/resistance before asking the AI.');
+    if (needsBuyTokens && shapes.length > 0) {
+      handleBuyTokens();
       return;
     }
 
@@ -1075,10 +1097,12 @@ const SuperchartView = ({
         indicators,
       });
       const nextUsed = Number(res.aiFreeUsesToday ?? aiFreeUsesToday);
+      const nextLimit = Number(res.aiDailyFreeLimit ?? aiDailyFreeLimit);
       const nextTokens = Number(res.aiTokens ?? aiTokens);
       setAiFreeUsesToday(nextUsed);
+      setAiDailyFreeLimit(nextLimit);
       setAiTokens(nextTokens);
-      onAiBalanceChange?.(nextUsed, nextTokens);
+      onAiBalanceChange?.(nextUsed, nextTokens, nextLimit);
       setAiResult({
         ...res,
         symbol,
@@ -1088,13 +1112,13 @@ const SuperchartView = ({
     } catch (err) {
       if (err?.status === 402) {
         setAiTokens(0);
-        onAiBalanceChange?.(aiFreeUsesToday, 0);
+        onAiBalanceChange?.(aiFreeUsesToday, 0, aiDailyFreeLimit);
         showAiToast(err?.message || 'موجودی توکن هوش مصنوعی کافی نیست.');
         handleBuyTokens();
       } else if (err?.status === 403) {
         if (isFreeRole) {
-          setAiFreeUsesToday(5);
-          onAiBalanceChange?.(5, aiTokens);
+          setAiFreeUsesToday(aiDailyFreeLimit);
+          onAiBalanceChange?.(aiDailyFreeLimit, aiTokens, aiDailyFreeLimit);
         }
         showAiToast(err?.message || 'سهمیه رایگان روزانه به پایان رسیده است.');
       } else {
@@ -1103,19 +1127,6 @@ const SuperchartView = ({
     } finally {
       setIsAnalyzingAi(false);
     }
-  };
-
-  const renderInlineMarkdown = (line) => {
-    const parts = String(line).split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
-    return parts.map((part, idx) => {
-      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-        return <strong key={idx} className="text-amber-200 font-bold">{part.slice(2, -2)}</strong>;
-      }
-      if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
-        return <code key={idx} dir="ltr" className="px-1 py-0.5 mx-0.5 rounded bg-gray-800 text-emerald-300 font-mono text-[11px]">{part.slice(1, -1)}</code>;
-      }
-      return <React.Fragment key={idx}>{part}</React.Fragment>;
-    });
   };
 
   // Phase 2: 24px Touch-Friendly Sub-Pane Separator Drag Handler (Portrait & Landscape safe)
@@ -1291,6 +1302,16 @@ const SuperchartView = ({
           >
             {aiBalanceText}
           </span>
+
+          <button
+            type="button"
+            onClick={handleOpenRecentAi}
+            title="تاریخچه ۳ تحلیل آخر این ارز (Recent AI)"
+            className="flex items-center gap-1 px-2 py-1 rounded-lg bg-gray-900 hover:bg-gray-800 border border-gray-700/80 text-[10px] font-bold text-gray-200 transition-colors"
+          >
+            <History size={12} />
+            <span>تاریخچه</span>
+          </button>
 
           <button
             type="button"
@@ -1640,7 +1661,11 @@ const SuperchartView = ({
           <div className="space-y-3 text-right">
             <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-gray-950 border border-gray-800 text-[10px]">
               <span className="text-violet-300 font-bold">
-                {aiResult.isFallback ? '⚡ تحلیل تکنیکال محلی (Fallback)' : '✨ تحلیل هوش مصنوعی زنده'}
+                {aiResult.cached
+                  ? '⚡ پاسخ از کش هوشمند (بدون کسر سهمیه)'
+                  : aiResult.isFallback
+                  ? '⚡ تحلیل تکنیکال محلی (Fallback)'
+                  : '✨ تحلیل هوش مصنوعی زنده'}
               </span>
               <span dir="ltr" className="font-mono text-amber-300 font-bold">
                 {aiBalanceText}
@@ -1650,31 +1675,37 @@ const SuperchartView = ({
               </span>
             </div>
 
-            <div className="space-y-2 text-xs text-gray-200 leading-relaxed">
-              {String(aiResult.analysis || '')
-                .split('\n')
-                .map((rawLine, idx) => {
-                  const line = rawLine.trim();
-                  if (!line) return <div key={idx} className="h-1" />;
-                  if (line.startsWith('### ')) {
-                    return (
-                      <h4 key={idx} className="text-xs font-extrabold text-amber-300 pt-1 border-b border-gray-800/80 pb-1">
-                        {line.slice(4)}
-                      </h4>
-                    );
-                  }
-                  if (line.startsWith('- ') || line.startsWith('* ') || /^\d+\.\s/.test(line)) {
-                    const clean = line.replace(/^([-*]|\d+\.)\s+/, '');
-                    return (
-                      <div key={idx} className="flex items-start gap-1.5 pr-1">
-                        <span className="text-violet-400 mt-0.5">•</span>
-                        <p className="flex-1">{renderInlineMarkdown(clean)}</p>
-                      </div>
-                    );
-                  }
-                  return <p key={idx}>{renderInlineMarkdown(line)}</p>;
-                })}
-            </div>
+            <SimpleMarkdown content={aiResult.analysis} />
+          </div>
+        )}
+      </CenteredModal>
+
+      {/* Recent AI Analyses Drawer (Last 3 for Active Symbol) */}
+      <CenteredModal
+        isOpen={isRecentAiOpen}
+        onClose={() => setIsRecentAiOpen(false)}
+        title={`🕒 تاریخچه تحلیل‌های ${symbol}`}
+        subtitle="۳ تحلیل اخیر ثبت‌شده برای این نماد"
+      >
+        {loadingRecentAi ? (
+          <div className="py-6 text-center text-xs text-gray-400">در حال بارگذاری تاریخچه...</div>
+        ) : recentAiItems.length === 0 ? (
+          <div className="py-6 text-center text-xs text-gray-500">
+            هنوز تحلیلی برای {symbol} ثبت نشده است.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {recentAiItems.map((item) => (
+              <div key={item.id} className="bg-gray-950 border border-gray-800 rounded-xl p-3 space-y-2">
+                <div className="flex items-center justify-between text-[10px] border-b border-gray-800 pb-1.5">
+                  <span dir="ltr" className="font-mono text-amber-300 font-bold">
+                    {item.symbol} • {item.timeframe}
+                  </span>
+                  <span className="text-gray-400 font-mono">{item.createdAt}</span>
+                </div>
+                <SimpleMarkdown content={item.responseContent} />
+              </div>
+            ))}
           </div>
         )}
       </CenteredModal>

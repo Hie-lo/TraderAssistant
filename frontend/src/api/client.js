@@ -147,6 +147,8 @@ export const api = {
 
   getBootstrap: () => request("/api/v1/bootstrap"),
 
+  acceptTos: () => request("/api/v1/users/accept-tos", { method: "POST" }),
+
   getPairs: (signal = null) => request("/api/v1/pairs", signal ? { signal } : {}),
 
   createTrade: (tradeData) =>
@@ -195,6 +197,17 @@ export const api = {
   },
 
   getAiBalance: () => request("/api/v1/ai/balance"),
+
+  getAiHistory: (limit = 20, offset = 0, symbol = null) => {
+    const params = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+    });
+    if (symbol) {
+      params.set("symbol", String(symbol));
+    }
+    return request(`/api/v1/ai/history?${params.toString()}`);
+  },
 
   analyzeChart: (payload) =>
     request("/api/v1/ai/analyze-chart", {
@@ -253,6 +266,14 @@ export const api = {
 
   updateVipSettings: (payload) =>
     request("/api/v1/admin/vip-settings", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  getAiSettings: () => request("/api/v1/admin/ai-settings"),
+
+  updateAiSettings: (payload) =>
+    request("/api/v1/admin/ai-settings", {
       method: "PUT",
       body: JSON.stringify(payload),
     }),

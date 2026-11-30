@@ -1,7 +1,7 @@
 from typing import Optional, List
 from datetime import datetime, date, timezone
 from decimal import Decimal
-from sqlalchemy import BigInteger, String, Numeric, Integer, Date, DateTime, func
+from sqlalchemy import BigInteger, Boolean, String, Numeric, Integer, Date, DateTime, func, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base
 
@@ -29,6 +29,8 @@ class User(Base):
         nullable=False,
     )
     ai_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    has_accepted_tos: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    tos_accepted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     last_active_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
@@ -37,3 +39,4 @@ class User(Base):
     strategies = relationship("UserStrategy", back_populates="user", cascade="all, delete-orphan")
     alerts = relationship("PriceAlert", back_populates="user", cascade="all, delete-orphan")
     payments = relationship("Payment", back_populates="user", cascade="all, delete-orphan")
+    ai_analyses = relationship("AIAnalysisHistory", back_populates="user", cascade="all, delete-orphan")

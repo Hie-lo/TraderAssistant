@@ -1,4 +1,6 @@
-from typing import Any, Dict, List
+import hashlib
+import time
+from typing import Any, Dict, List, Optional
 import httpx
 import google.generativeai as genai
 
@@ -6,14 +8,21 @@ from app.core.config import settings
 from app.core.exceptions import AppException, BusinessValidationError
 from app.core.logger import logger
 
+MANDATORY_RISK_WARNING = (
+    "\n\n*⚠️ توجه: این صرفاً یک تحلیل ماشینی است و به هیچ وجه سیگنال مالی نیست. ریسک معاملات بر عهده شماست.*"
+)
+
 SYSTEM_PROMPT = (
-    "You are an expert crypto technical analyst. Review the provided OHLCV price action, "
-    "active indicators, and user-drawn lines/levels. Provide a concise, actionable critique "
-    "in Markdown (clear headings and bullet points in Persian with standard English trading terms) covering:\n"
-    "1. ساختار و روند بازار (Trend & Market Structure)\n"
-    "2. ارزیابی خطوط و سطوح رسم‌شده (Critique of Drawn Trendlines / S&R)\n"
-    "3. سناریوهای کلیدی و مدیریت ریسک (Invalidation & Risk Notes)\n"
-    "Keep the analysis under 280 words and avoid guaranteeing profits."
+    "You are a friendly crypto chart guide explaining technical setups to beginner traders.\n"
+    "RULES:\n"
+    "- Write in clear, simple Persian (with everyday trading terms). Avoid complex academic or institutional jargon.\n"
+    "- Use this EXACT 3-part structure:\n"
+    "### ۱. نمای کلی (Overview)\n"
+    "Maximum 3 short lines describing the current chart trend and the user's drawn lines (or key price structure if none drawn).\n"
+    "### ۲. پیشنهادهای کاربردی (Actionable Suggestions)\n"
+    "Give 2 to 3 concrete, simple bullet points (for example: key confirmation level to watch, stop-loss placement zone, and invalidation level).\n"
+    "### ۳. هشدار ریسک\n"
+    f"End your answer with this EXACT sentence:{MANDATORY_RISK_WARNING}"
 )
 
 
@@ -29,7 +38,50 @@ DEFAULT_MODELS = {
 
 
 class AIService:
-    """Analyzes chart OHLCV + user-drawn shapes via Gemini/OpenAI/OpenRouter with fail-safe fallback."""
+    """Analyzes chart OHLCV + user-drawn shapes via Gemini/OpenAI/OpenRouter with bare-chart caching."""
+
+    BARE_CACHE_TTL_SEC = 120
+    _bare_chart_cache: Dict[str, Dict[str, Any]] = {}
+
+    @classmethod
+    def _bare_cache_key(cls, symbol: str, timeframe: str, now_ts: Optional[float] = None) -> str:
+        ts = int(now_ts if now_ts is not None else time.time())
+        nearest_2min_bucket = (ts // cls.BARE_CACHE_TTL_SEC) * cls.BARE_CACHE_TTL_SEC
+        raw = f"{symbol.strip().upper()}:{timeframe.strip().lower()}:{nearest_2min_bucket}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    @classmethod
+    def get_cached_bare_analysis(cls, symbol: str, timeframe: str) -> Optional[Dict[str, Any]]:
+        key = cls._bare_cache_key(symbol, timeframe)
+        entry = cls._bare_chart_cache.get(key)
+        if not entry:
+            return None
+        if time.time() - entry["stored_at"] >= cls.BARE_CACHE_TTL_SEC:
+            cls._bare_chart_cache.pop(key, None)
+            return None
+        return {**entry["result"], "cached": True}
+
+    @classmethod
+    def set_cached_bare_analysis(cls, symbol: str, timeframe: str, result: Dict[str, Any]) -> None:
+        now = time.time()
+        if len(cls._bare_chart_cache) > 500:
+            cls._bare_chart_cache = {
+                k: v for k, v in cls._bare_chart_cache.items() if now - v["stored_at"] < cls.BARE_CACHE_TTL_SEC
+            }
+        key = cls._bare_cache_key(symbol, timeframe, now_ts=now)
+        cls._bare_chart_cache[key] = {"stored_at": now, "result": dict(result)}
+
+    @classmethod
+    def clear_cache(cls) -> None:
+        cls._bare_chart_cache.clear()
+
+    @staticmethod
+    def _ensure_risk_warning(text: str) -> str:
+        core_warning = MANDATORY_RISK_WARNING.strip()
+        cleaned = (text or "").rstrip()
+        if cleaned.endswith(core_warning):
+            return cleaned
+        return f"{cleaned}{MANDATORY_RISK_WARNING}"
 
     @staticmethod
     def _resolve_provider_and_model() -> tuple[str, str]:
@@ -123,23 +175,28 @@ class AIService:
             f"سطوح رسم‌شده شما شامل **{above_cnt} نقطه بالای قیمت فعلی** (مقاومت/تارگت احتمالی) "
             f"و **{below_cnt} نقطه زیر قیمت** (حمایت/حد ضرر احتمالی) است."
         )
+        shapes_count = len(shapes)
+        shapes_note = (
+            f"شما **{shapes_count} خط/سطح** رسم کرده‌اید ({levels_note} — مقادیر: `{', '.join(str(x) for x in near_levels)}`)."
+            if shapes_count > 0
+            else "خطی روی چارت رسم نشده است (تحلیل بر اساس کندل‌های خام و اندیکاتورها)."
+        )
         analysis = (
-            f"### ساختار بازار ({symbol} — {timeframe})\n"
-            f"- **روند اخیر ({len(recent)} کندل):** {trend_label} با تغییر **{pct:+.2f}%** نسبت به ابتدای بازه.\n"
-            f"- **کف و سقف بازه:** کف `{win_low:.6g}` | سقف `{win_high:.6g}` | قیمت فعلی `{last_close:.6g}`\n\n"
-            f"### بررسی خطوط و ترسیم‌های شما\n"
-            f"- تعداد اشکال بررسی‌شده: **{len(shapes)}** | اندیکاتورها: **{ind_str}**\n"
-            f"- {levels_note}\n"
-            f"- مقادیر کلیدی ثبت‌شده: `{', '.join(str(x) for x in near_levels)}`\n\n"
-            f"### مدیریت ریسک (حالت تحلیل آفلاین)\n"
-            f"- منتظر تثبیت کندل (Close) بالای مقاومت یا شکست معتبر خط روند بمانید و حد ضرر را پشت آخرین سویینگ قرار دهید.\n"
-            f"- *نکته: کلید `LLM_API_KEY` روی سرور تنظیم نشده است؛ این خلاصه به‌صورت تحلیلی محلی و بدون اتصال به مدل زبانی تولید شده است.*"
+            f"### ۱. نمای کلی ({symbol} — {timeframe})\n"
+            f"- روند اخیر در {len(recent)} کندل گذشته **{trend_label}** با تغییر **{pct:+.2f}%** است.\n"
+            f"- قیمت بین کف `{win_low:.6g}` و سقف `{win_high:.6g}` در نوسان است و اکنون روی `{last_close:.6g}` قرار دارد.\n"
+            f"- {shapes_note}\n\n"
+            f"### ۲. پیشنهادهای کاربردی\n"
+            f"- پیش از ورود، منتظر بسته شدن کندل تایید در نزدیکی سطوح کلیدی (حمایت/مقاومت) بمانید ({ind_str}).\n"
+            f"- برای کنترل ریسک، حد ضرر (Stop-Loss) را کمی پشت نزدیک‌ترین کف یا سقف قبلی قرار دهید.\n"
+            f"- *حالت تحلیل آفلاین فعال است (کلید `LLM_API_KEY` روی سرور تنظیم نشده).* "
         )
         return {
-            "analysis": analysis,
+            "analysis": cls._ensure_risk_warning(analysis),
             "provider": "heuristic-fallback",
             "model": "technical-rules-v1",
             "is_fallback": True,
+            "cached": False,
         }
 
     @classmethod
@@ -151,14 +208,20 @@ class AIService:
         shapes: List[Dict[str, Any]],
         indicators: List[Dict[str, Any]],
     ) -> Dict[str, Any]:
-        if not shapes:
-            raise BusinessValidationError("لطفاً حداقل یک خط روند یا سطح حمایت/مقاومت روی چارت رسم کنید.")
         if not candles:
             raise BusinessValidationError("داده‌های کندل برای تحلیل در دسترس نیست.")
 
+        if not shapes:
+            cached_hit = cls.get_cached_bare_analysis(symbol, timeframe)
+            if cached_hit:
+                return cached_hit
+
         api_key = settings.LLM_API_KEY.strip()
         if not api_key:
-            return cls._build_offline_fallback(symbol, timeframe, candles, shapes, indicators)
+            result = cls._build_offline_fallback(symbol, timeframe, candles, shapes, indicators)
+            if not shapes:
+                cls.set_cached_bare_analysis(symbol, timeframe, result)
+            return result
 
         provider, model = cls._resolve_provider_and_model()
         user_prompt = cls._summarize_market_context(symbol, timeframe, candles, shapes, indicators)
@@ -218,12 +281,16 @@ class AIService:
             if not text:
                 raise ValueError("Empty response from LLM provider")
 
-            return {
-                "analysis": text,
+            result = {
+                "analysis": cls._ensure_risk_warning(text),
                 "provider": provider,
                 "model": model,
                 "is_fallback": False,
+                "cached": False,
             }
+            if not shapes:
+                cls.set_cached_bare_analysis(symbol, timeframe, result)
+            return result
         except httpx.HTTPStatusError as e:
             status_code = e.response.status_code
             err_body = (e.response.text or str(e)).lower()

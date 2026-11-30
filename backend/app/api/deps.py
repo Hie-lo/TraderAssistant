@@ -55,16 +55,28 @@ async def get_current_user(
     request: Request,
     authorization: Optional[str] = Header(None, alias="Authorization"),
     x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
+    db: AsyncSession = Depends(get_db),
 ) -> AuthenticatedUser:
     """
     Validates short-lived Bearer JWT (or signed dev initData in development only),
-    applies maintenance mode, checks ban status, and enforces API rate limits.
+    applies maintenance mode, enforces ToS acceptance on mutating routes,
+    checks ban status, and enforces API rate limits.
     """
     user = authenticate_request_credentials(authorization, x_telegram_init_data)
 
     is_admin = user.role == "ADMIN" or user.id in settings.SUPER_ADMIN_IDS
     if DynamicConfig.get("maintenance_mode", False) and not is_admin:
         raise MaintenanceModeActive()
+
+    if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.url.path not in (
+        "/api/v1/users/accept-tos",
+        "/api/users/accept-tos",
+    ):
+        from app.repositories.user_repo import UserRepository
+
+        db_user = await UserRepository(db).get_by_id(user.id)
+        if db_user is None or not bool(db_user.has_accepted_tos):
+            raise AuthorizationError("لطفاً ابتدا قوانین و سلب مسئولیت را مطالعه و تأیید کنید.")
 
     is_write = request.method not in ("GET", "HEAD", "OPTIONS")
     AccessControl.check_access(user.id, is_heavy_or_write=is_write)

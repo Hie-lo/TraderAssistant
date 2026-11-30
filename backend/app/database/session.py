@@ -46,6 +46,8 @@ async def ensure_schema_columns(conn: AsyncConnection) -> None:
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS ai_free_uses_today INTEGER NOT NULL DEFAULT 0"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS ai_last_reset_date DATE NOT NULL DEFAULT CURRENT_DATE"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS ai_tokens INTEGER NOT NULL DEFAULT 0"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS has_accepted_tos BOOLEAN NOT NULL DEFAULT FALSE"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS tos_accepted_at TIMESTAMPTZ"))
         await conn.execute(text("ALTER TABLE payments ADD COLUMN IF NOT EXISTS payment_type VARCHAR(32) NOT NULL DEFAULT 'VIP_SUBSCRIPTION'"))
         await conn.execute(text("ALTER TABLE payments ADD COLUMN IF NOT EXISTS token_amount INTEGER NOT NULL DEFAULT 0"))
     else:
@@ -64,6 +66,10 @@ async def ensure_schema_columns(conn: AsyncConnection) -> None:
                 await conn.execute(text("UPDATE users SET ai_last_reset_date = CURRENT_DATE WHERE ai_last_reset_date IS NULL"))
             if "ai_tokens" not in col_names:
                 await conn.execute(text("ALTER TABLE users ADD COLUMN ai_tokens INTEGER NOT NULL DEFAULT 0"))
+            if "has_accepted_tos" not in col_names:
+                await conn.execute(text("ALTER TABLE users ADD COLUMN has_accepted_tos BOOLEAN NOT NULL DEFAULT 0"))
+            if "tos_accepted_at" not in col_names:
+                await conn.execute(text("ALTER TABLE users ADD COLUMN tos_accepted_at DATETIME"))
         pay_cols = (await conn.execute(text("PRAGMA table_info(payments)"))).fetchall()
         pay_names = {c[1] for c in pay_cols}
         if pay_cols:

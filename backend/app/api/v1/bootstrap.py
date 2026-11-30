@@ -89,7 +89,10 @@ async def get_initial_bootstrap(
             ),
             photo_url=current_user.photo_url,
             ai_free_uses_today=int(free_used_today or 0),
+            ai_daily_free_limit=int(DynamicConfig.get("ai_daily_free_limit", 5)),
             ai_tokens=int(db_user.ai_tokens or 0),
+            has_accepted_tos=bool(db_user.has_accepted_tos),
+            tos_accepted_at=db_user.tos_accepted_at.isoformat() if db_user.tos_accepted_at else None,
         ),
         config=DynamicAppConfigSchema(
             max_leverage=int(DynamicConfig.get("max_leverage", 2000)),

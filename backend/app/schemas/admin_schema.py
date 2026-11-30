@@ -1,5 +1,6 @@
 from typing import Optional, Any, List
 from datetime import datetime
+from pydantic import Field
 from app.schemas.common import CamelModel
 
 
@@ -52,3 +53,9 @@ class VipSettingsUpdateSchema(CamelModel):
     admin_card_number: str
     admin_card_name: str
     vip_prices: Any
+
+
+class AiEconomySettingsSchema(CamelModel):
+    """Schema for admin updates to dynamic AI daily free quota and VIP token bundles."""
+    ai_daily_free_limit: int = Field(..., ge=0, le=500)
+    vip_bundle_tokens: int = Field(..., ge=0, le=5000)

@@ -270,6 +270,11 @@ async def test_ai_chart_validator_vip_gating_ratelimit_and_failsafe(monkeypatch)
     Image.new("RGB", (40, 40), color=(30, 144, 255)).save(img_buf, format="PNG")
     receipt_bytes = img_buf.getvalue()
 
+    AIService_clear = None
+    from app.models.ai_history import AIAnalysisHistory
+    from app.services.ai_service import AIService, MANDATORY_RISK_WARNING
+    AIService.clear_cache()
+
     RateLimiter._action_requests.clear()
     RateLimiter._general_requests.clear()
     RateLimiter._heavy_requests.clear()
@@ -301,18 +306,18 @@ async def test_ai_chart_validator_vip_gating_ratelimit_and_failsafe(monkeypatch)
             r_fake = await ac.post("/api/v1/ai/buy-tokens", json={"packageId": "pack_50"})
             assert r_fake.status_code in (404, 405)
 
-            # 2. Free USER: allowed up to 5/day, then 403 Quota Exceeded
+            # 2. Free USER: drawn-shape analysis never cached; mandatory risk warning appended; 5/day limit
             app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(id=uid_free, first_name="FreeAI", role="USER")
             monkeypatch.setattr(settings, "LLM_API_KEY", "")
-
-            r_empty = await ac.post("/api/v1/ai/analyze-chart", json={**valid_payload, "shapes": []})
-            assert r_empty.status_code == 422
 
             for i in range(5):
                 r_free_ok = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
                 assert r_free_ok.status_code == 200
-                assert r_free_ok.json()["aiFreeUsesToday"] == i + 1
-                assert r_free_ok.json()["aiFreeRemainingToday"] == 4 - i
+                body = r_free_ok.json()
+                assert body["cached"] is False
+                assert body["analysis"].endswith(MANDATORY_RISK_WARNING.strip())
+                assert body["aiFreeUsesToday"] == i + 1
+                assert body["aiFreeRemainingToday"] == 4 - i
 
             r_quota_exceeded = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
             assert r_quota_exceeded.status_code == 403
@@ -520,11 +525,107 @@ async def test_ai_chart_validator_vip_gating_ratelimit_and_failsafe(monkeypatch)
             r_empty_null = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
             assert r_empty_null.status_code == 503
             assert (await ac.get("/api/v1/ai/balance")).json()["aiTokens"] == 146
+
+            # 11. Conditional Smart Caching (len(shapes)==0 only) & AI History pagination
+            bare_payload = {**valid_payload, "shapes": []}
+            monkeypatch.setattr(settings, "LLM_API_KEY", "")
+            AIService.clear_cache()
+
+            r_bare_miss = await ac.post("/api/v1/ai/analyze-chart", json=bare_payload)
+            assert r_bare_miss.status_code == 200
+            assert r_bare_miss.json()["cached"] is False
+            assert r_bare_miss.json()["aiTokens"] == 145
+
+            r_bare_hit = await ac.post("/api/v1/ai/analyze-chart", json=bare_payload)
+            assert r_bare_hit.status_code == 200
+            assert r_bare_hit.json()["cached"] is True
+            assert r_bare_hit.json()["aiTokens"] == 145  # Zero deduction on cache hit!
+
+            # Drawn shapes payload bypasses cache
+            r_drawn_no_cache = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
+            assert r_drawn_no_cache.status_code == 200
+            assert r_drawn_no_cache.json()["cached"] is False
+            assert r_drawn_no_cache.json()["aiTokens"] == 144
+
+            # History endpoint pagination & user isolation
+            r_hist_page1 = await ac.get("/api/v1/ai/history?limit=2&offset=0&symbol=BTCUSDT")
+            assert r_hist_page1.status_code == 200
+            assert len(r_hist_page1.json()["items"]) == 2
+            assert r_hist_page1.json()["hasMore"] is True
+
+            # 12. Admin Dynamic Settings override daily free limit & VIP bundle tokens
+            app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(id=111111111, first_name="Admin", role="ADMIN")
+            r_ai_cfg = await ac.put(
+                "/api/v1/admin/ai-settings",
+                json={"aiDailyFreeLimit": 2, "vipBundleTokens": 80},
+            )
+            assert r_ai_cfg.status_code == 200
+            assert r_ai_cfg.json()["aiDailyFreeLimit"] == 2
+            assert r_ai_cfg.json()["vipBundleTokens"] == 80
+
+            app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(id=uid_free, first_name="FreeAI", role="USER")
+            r_free_cfg_bal = await ac.get("/api/v1/ai/balance")
+            assert r_free_cfg_bal.json()["aiDailyFreeLimit"] == 2
+            # Free user already reset to 0 earlier; after 2 calls, 3rd call hits 403 using dynamic limit=2
+            assert (await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)).status_code == 200
+            assert (await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)).status_code == 200
+            assert (await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)).status_code == 403
     finally:
         app.dependency_overrides.pop(get_current_user, None)
         RateLimiter._action_requests.clear()
         RateLimiter._heavy_requests.clear()
+        AIService.clear_cache()
+        DynamicConfig._cache["ai_daily_free_limit"] = 5
+        DynamicConfig._cache["vip_bundle_tokens"] = 50
         async with AsyncSessionLocal() as session:
+            await DynamicConfig.set(session, "ai_daily_free_limit", 5, admin_id=111111111)
+            await DynamicConfig.set(session, "vip_bundle_tokens", 50, admin_id=111111111)
+            await session.execute(delete(AIAnalysisHistory).where(AIAnalysisHistory.user_id.in_([uid_free, uid_vip])))
             await session.execute(delete(Payment).where(Payment.user_id.in_([uid_free, uid_vip])))
             await session.execute(delete(User).where(User.id.in_([uid_free, uid_vip])))
+            await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_tos_barrier_blocks_writes_until_accepted():
+    """Verify Legal ToS gate returns 403 on POST/PUT/DELETE until POST /api/v1/users/accept-tos is called."""
+    from httpx import AsyncClient, ASGITransport
+    from app.main import app
+    from app.core.security import create_access_token
+    from app.database.session import AsyncSessionLocal
+    from app.models.user import User
+    from app.repositories.user_repo import UserRepository
+    from sqlalchemy import delete
+
+    uid_tos = 669900
+    async with AsyncSessionLocal() as session:
+        await UserRepository(session).get_or_create(telegram_id=uid_tos, first_name="TosTester", role="USER")
+
+    token, _ = create_access_token(AuthenticatedUser(id=uid_tos, first_name="TosTester", role="USER"))
+    headers = {"Authorization": f"Bearer {token}"}
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            # GET bootstrap works & reports hasAcceptedTos=False
+            r_boot1 = await ac.get("/api/v1/bootstrap", headers=headers)
+            assert r_boot1.status_code == 200
+            assert r_boot1.json()["user"]["hasAcceptedTos"] is False
+
+            # Write operations blocked with 403 before accepting ToS
+            r_blocked = await ac.post("/api/v1/strategies", json={"name": "BeforeTos"}, headers=headers)
+            assert r_blocked.status_code == 403
+
+            # Accept ToS succeeds
+            r_acc = await ac.post("/api/v1/users/accept-tos", headers=headers)
+            assert r_acc.status_code == 200
+            assert r_acc.json()["hasAcceptedTos"] is True
+
+            # Mutating endpoints now permitted
+            r_ok = await ac.post("/api/v1/strategies", json={"name": "AfterTos"}, headers=headers)
+            assert r_ok.status_code == 201
+            r_del = await ac.delete("/api/v1/strategies/AfterTos", headers=headers)
+            assert r_del.status_code == 200
+    finally:
+        async with AsyncSessionLocal() as session:
+            await session.execute(delete(User).where(User.id == uid_tos))
             await session.commit()

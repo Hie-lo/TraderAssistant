@@ -14,7 +14,10 @@ class UserProfileSchema(CamelModel):
     subscription_end_date: Optional[str] = None
     photo_url: Optional[str] = None
     ai_free_uses_today: int = 0
+    ai_daily_free_limit: int = 5
     ai_tokens: int = 0
+    has_accepted_tos: bool = False
+    tos_accepted_at: Optional[str] = None
 
 
 class ConfigPairSchema(CamelModel):
