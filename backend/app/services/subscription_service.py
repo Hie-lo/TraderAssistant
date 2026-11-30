@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.dynamic_config import DynamicConfig
 from app.core.exceptions import BusinessValidationError, NotFoundError
 from app.core.logger import logger
+from app.core.security import TokenRevocationStore
 from app.models.payment import Payment
 from app.models.user import User
 from app.repositories.payment_repo import PaymentRepository
@@ -212,6 +213,8 @@ class SubscriptionService:
             raise BusinessValidationError("عملیات VIP نامعتبر است.")
 
         updated = await user_repo.update_vip_subscription(user, new_role, new_end)
+        if new_role != user.role or action in ("revoke", "sub_days", "set_role", "set_date"):
+            TokenRevocationStore.revoke_user_tokens(target_user_id)
         await sys_repo.add_audit_log(
             admin_id=admin_id,
             action="MANUAL_VIP_EDIT",

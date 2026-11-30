@@ -1,38 +1,67 @@
-from typing import Optional
+from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, UploadFile, File, Form
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db, get_current_user, check_heavy_limit
+from app.api.deps import get_db, get_current_user, check_heavy_limit, resolve_authoritative_role
 from app.core.security import AuthenticatedUser
 from app.repositories.payment_repo import PaymentRepository
 from app.repositories.user_repo import UserRepository
+from app.schemas.common import CamelModel
 from app.services.subscription_service import SubscriptionService
 
 router = APIRouter(tags=["Payments & VIP"])
 
 
-@router.get("/vip/plans")
+class UserPaymentSummarySchema(BaseModel):
+    id: int
+    planDuration: int
+    status: str
+    createdAt: str
+
+
+class VipPlansResponseSchema(CamelModel):
+    admin_card_number: str
+    admin_card_name: str
+    vip_prices: Dict[str, Any]
+    role: str
+    subscription_end_date: Optional[str] = None
+    payments: List[UserPaymentSummarySchema]
+
+
+@router.get("/vip/plans", response_model=VipPlansResponseSchema)
 async def get_vip_plans_and_status(
     current_user: AuthenticatedUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    """Returns VIP plans, admin bank card info, user's active subscription, and receipt history."""
+    """Returns VIP plans, admin bank card info, user's active subscription, and sanitized receipt history."""
     user_repo = UserRepository(db)
     pay_repo = PaymentRepository(db)
     db_user = await user_repo.get_by_id(current_user.id)
-    effective_role = await user_repo.resolve_effective_role(db_user)
+    effective_role = await resolve_authoritative_role(current_user, db)
     payments = await pay_repo.list_by_user(current_user.id, limit=15)
+    pub_cfg = SubscriptionService.get_vip_public_config()
 
-    return {
-        **SubscriptionService.get_vip_public_config(),
-        "role": "ADMIN" if current_user.role == "ADMIN" else effective_role,
-        "subscriptionEndDate": (
+    return VipPlansResponseSchema(
+        admin_card_number=pub_cfg["adminCardNumber"],
+        admin_card_name=pub_cfg["adminCardName"],
+        vip_prices=pub_cfg["vipPrices"],
+        role=effective_role,
+        subscription_end_date=(
             db_user.subscription_end_date.isoformat()
             if db_user and db_user.subscription_end_date
             else None
         ),
-        "payments": [SubscriptionService.serialize_payment(p, db_user) for p in payments],
-    }
+        payments=[
+            UserPaymentSummarySchema(
+                id=p.id,
+                planDuration=p.plan_duration,
+                status=p.status,
+                createdAt=p.created_at.strftime("%Y-%m-%d %H:%M") if p.created_at else "",
+            )
+            for p in payments
+        ],
+    )
 
 
 @router.post("/payments", status_code=201)
@@ -53,5 +82,10 @@ async def submit_vip_payment(
     return {
         "success": True,
         "message": "فیش واریزی شما با موفقیت ثبت شد و در انتظار تأیید ادمین است.",
-        "payment": SubscriptionService.serialize_payment(payment),
+        "payment": UserPaymentSummarySchema(
+            id=payment.id,
+            planDuration=payment.plan_duration,
+            status=payment.status,
+            createdAt=payment.created_at.strftime("%Y-%m-%d %H:%M") if payment.created_at else "",
+        ),
     }

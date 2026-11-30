@@ -1,27 +1,43 @@
 import asyncio
 import html
+import json
 import time
 from typing import Dict, Optional, Set, Tuple
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 
-from app.api.deps import require_vip_role
+from app.api.deps import require_vip_role, resolve_authoritative_role
+from app.core.access_control import AccessControl
 from app.core.config import settings
-from app.core.exceptions import AuthenticationError, BusinessValidationError
+from app.core.dynamic_config import DynamicConfig
+from app.core.exceptions import (
+    AuthenticationError,
+    BusinessValidationError,
+    RateLimitExceeded,
+    UserBannedError,
+)
 from app.core.logger import logger
-from app.core.security import AuthenticatedUser, verify_telegram_init_data
+from app.core.rate_limiter import RateLimiter
+from app.core.security import (
+    AuthenticatedUser,
+    TokenRevocationStore,
+    verify_access_token_with_claims,
+    verify_telegram_init_data,
+)
 from app.database.session import AsyncSessionLocal
-from app.repositories.user_repo import UserRepository
 from app.services.market_service import MarketService
 
 router = APIRouter(prefix="/market", tags=["Market"])
 
 ALLOWED_TIMEFRAMES = {"1m", "5m", "15m", "30m", "1h", "4h", "1d"}
+MAX_WS_PER_USER = 5
+WS_AUTH_TIMEOUT_SEC = 5.0
+WS_MAX_MESSAGE_BYTES = 2048
 StreamKey = Tuple[str, str]
 
 
 class ConnectionManager:
-    """Manages active VIP WebSocket clients per (symbol, timeframe) and fans out exchange ticks."""
+    """Manages authenticated VIP WebSocket clients per (symbol, timeframe) with per-user caps and revocation checks."""
 
     def __init__(self) -> None:
         self._rooms: Dict[StreamKey, Set[WebSocket]] = {}
@@ -29,11 +45,29 @@ class ConnectionManager:
         self._latest_ticks: Dict[StreamKey, dict] = {}
         self._last_sent_sig: Dict[StreamKey, tuple] = {}
         self._last_broadcast_log: Dict[StreamKey, float] = {}
+        self._user_sockets: Dict[int, Set[WebSocket]] = {}
+        self._socket_meta: Dict[WebSocket, Tuple[int, Optional[str], float, Optional[int]]] = {}
 
-    async def connect(self, websocket: WebSocket, symbol: str, timeframe: str) -> StreamKey:
-        await websocket.accept()
+    def user_connection_count(self, user_id: int) -> int:
+        return len(self._user_sockets.get(int(user_id), ()))
+
+    async def connect(
+        self,
+        websocket: WebSocket,
+        symbol: str,
+        timeframe: str,
+        user_id: int = 0,
+        jti: Optional[str] = None,
+        iat: float = 0.0,
+        exp: Optional[int] = None,
+        accept_socket: bool = True,
+    ) -> StreamKey:
+        if accept_socket:
+            await websocket.accept()
         key: StreamKey = (symbol, timeframe)
         self._rooms.setdefault(key, set()).add(websocket)
+        self._user_sockets.setdefault(int(user_id), set()).add(websocket)
+        self._socket_meta[websocket] = (int(user_id), jti, float(iat), exp)
 
         if key not in self._tasks or self._tasks[key].done():
             self._tasks[key] = asyncio.create_task(self._consume_exchange(key))
@@ -55,6 +89,15 @@ class ConnectionManager:
         return key
 
     async def disconnect(self, websocket: WebSocket, key: StreamKey) -> None:
+        meta = self._socket_meta.pop(websocket, None)
+        if meta is not None:
+            uid = meta[0]
+            sockets = self._user_sockets.get(uid)
+            if sockets is not None:
+                sockets.discard(websocket)
+                if not sockets:
+                    self._user_sockets.pop(uid, None)
+
         clients = self._rooms.get(key)
         if clients:
             clients.discard(websocket)
@@ -83,6 +126,20 @@ class ConnectionManager:
             "volume": float(raw["volume"]),
         }
 
+    def _is_socket_session_valid(self, ws: WebSocket) -> bool:
+        meta = self._socket_meta.get(ws)
+        if meta is None:
+            return True
+        uid, jti, iat, exp = meta
+        if exp is not None and time.time() >= exp:
+            return False
+        if TokenRevocationStore.is_revoked(jti=jti, user_id=uid, iat=iat):
+            return False
+        access_info = AccessControl.get_user_status(uid)
+        if access_info and access_info.status in ("BANNED", "TEMP_BANNED"):
+            return False
+        return True
+
     async def broadcast(self, key: StreamKey, raw_candle: dict) -> None:
         candle = self._format_candle(raw_candle)
         sig = (
@@ -109,6 +166,13 @@ class ConnectionManager:
 
         dead_sockets = []
         for ws in active_connections:
+            if not self._is_socket_session_valid(ws):
+                try:
+                    await ws.close(code=4403)
+                except Exception:
+                    pass
+                dead_sockets.append(ws)
+                continue
             try:
                 await ws.send_json(candle)
             except Exception:
@@ -134,6 +198,8 @@ class ConnectionManager:
         tasks = list(self._tasks.values())
         self._tasks.clear()
         self._rooms.clear()
+        self._user_sockets.clear()
+        self._socket_meta.clear()
         for task in tasks:
             if not task.done():
                 task.cancel()
@@ -218,33 +284,115 @@ async def stream_superchart_klines(
     websocket: WebSocket,
     symbol: str = Query("BTCUSDT"),
     timeframe: str = Query("15m"),
+    token: Optional[str] = Query(None),
     init_data: Optional[str] = Query(None),
 ):
-    """VIP-gated WebSocket endpoint managed via ConnectionManager with clean disconnect handling."""
+    """VIP-gated Zero-Trust WebSocket endpoint: authenticates via JWT first-message or token param before streaming."""
     try:
-        user = verify_telegram_init_data(init_data)
         norm_symbol, tf = _normalize_symbol_and_tf(symbol, timeframe)
-    except (AuthenticationError, BusinessValidationError):
-        await websocket.close(code=4401)
+    except BusinessValidationError:
+        await websocket.close(code=4400)
+        return
+
+    await websocket.accept()
+
+    user: Optional[AuthenticatedUser] = None
+    jti: Optional[str] = None
+    iat: float = 0.0
+    exp: Optional[int] = None
+
+    try:
+        if token:
+            user, claims = verify_access_token_with_claims(token.strip())
+            jti = str(claims.get("jti"))
+            iat = float(claims.get("iat", 0.0))
+            exp = int(claims.get("exp"))
+        elif settings.ENV_MODE.lower() == "development" and init_data:
+            user = verify_telegram_init_data(init_data)
+        else:
+            # Browser WebSockets cannot set Authorization headers -> require immediate first-message auth frame
+            first_raw = await asyncio.wait_for(websocket.receive_text(), timeout=WS_AUTH_TIMEOUT_SEC)
+            if len(first_raw) > WS_MAX_MESSAGE_BYTES:
+                await websocket.close(code=4401)
+                return
+            auth_payload = json.loads(first_raw)
+            if not isinstance(auth_payload, dict) or auth_payload.get("type") != "auth" or not auth_payload.get("token"):
+                await websocket.close(code=4401)
+                return
+            user, claims = verify_access_token_with_claims(str(auth_payload["token"]).strip())
+            jti = str(claims.get("jti"))
+            iat = float(claims.get("iat", 0.0))
+            exp = int(claims.get("exp"))
+    except (AuthenticationError, asyncio.TimeoutError, ValueError, TypeError, WebSocketDisconnect):
+        try:
+            await websocket.close(code=4401)
+        except Exception:
+            pass
+        return
+
+    # Enforce Ban/Suspension & Connection Rate Limits before touching DB or Exchange Streams
+    try:
+        AccessControl.check_access(user.id, is_heavy_or_write=False)
+        RateLimiter.check_action_limit(
+            action="ws_connect",
+            subject_id=user.id,
+            limit=int(DynamicConfig.get("ws_connect_rate_limit_per_min", 20)),
+            window_seconds=60.0,
+        )
+    except UserBannedError:
+        await websocket.close(code=4403)
+        return
+    except RateLimitExceeded:
+        await websocket.close(code=4429)
+        return
+
+    if connection_manager.user_connection_count(user.id) >= MAX_WS_PER_USER:
+        await websocket.close(code=4429)
         return
 
     async with AsyncSessionLocal() as session:
-        user_repo = UserRepository(session)
-        db_user = await user_repo.get_by_id(user.id)
-        if db_user is None:
-            is_allowed = user.role == "ADMIN" or user.id in settings.SUPER_ADMIN_IDS
-        else:
-            effective_role = "ADMIN" if user.role == "ADMIN" else await user_repo.resolve_effective_role(db_user)
-            is_allowed = effective_role in ("VIP", "ADMIN")
+        try:
+            effective_role = await resolve_authoritative_role(user, session)
+        except UserBannedError:
+            await websocket.close(code=4403)
+            return
 
-    if not is_allowed:
+    if effective_role not in ("VIP", "ADMIN"):
         await websocket.close(code=4403)
         return
 
-    stream_key = await connection_manager.connect(websocket, norm_symbol, tf)
+    stream_key = await connection_manager.connect(
+        websocket,
+        norm_symbol,
+        tf,
+        user_id=user.id,
+        jti=jti,
+        iat=iat,
+        exp=exp,
+        accept_socket=False,
+    )
     try:
         while True:
-            await websocket.receive_text()
+            raw_msg = await websocket.receive_text()
+            if len(raw_msg) > WS_MAX_MESSAGE_BYTES:
+                await websocket.close(code=4409)
+                break
+            try:
+                RateLimiter.check_action_limit(
+                    action="ws_msg",
+                    subject_id=user.id,
+                    limit=int(DynamicConfig.get("ws_msg_rate_limit_per_10s", 30)),
+                    window_seconds=10.0,
+                )
+            except RateLimitExceeded:
+                await websocket.close(code=4429)
+                break
+            if raw_msg.strip() == '{"type":"ping"}' or '"ping"' in raw_msg:
+                try:
+                    if json.loads(raw_msg).get("type") == "ping":
+                        await websocket.send_json({"type": "pong"})
+                except Exception:
+                    pass
     except (WebSocketDisconnect, asyncio.CancelledError):
         pass
     finally:

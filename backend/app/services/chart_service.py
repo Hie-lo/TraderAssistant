@@ -207,7 +207,8 @@ class ChartService:
         except BusinessValidationError:
             raise
         except Exception as e:
-            raise BusinessValidationError(f"پردازش و اعتبارسنجی فایل تصویر با خطا مواجه شد: {e}")
+            logger.warning(f"Image validation failed during sanitization: {e}")
+            raise BusinessValidationError("فایل تصویر ارسالی معتبر نیست یا خراب است.")
 
     @classmethod
     async def _process_image_upload(

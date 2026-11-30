@@ -84,6 +84,27 @@ export default function AdminCustomerPanel({
     else if (subTab === 'settings') loadVipConfig();
   }, [subTab, paymentFilter]);
 
+  const closeReceiptModal = () => {
+    setReceiptZoomUrl((prev) => {
+      if (prev && prev.startsWith('blob:')) {
+        URL.revokeObjectURL(prev);
+      }
+      return null;
+    });
+  };
+
+  const handleViewReceipt = async (receiptUrl) => {
+    if (!receiptUrl) return;
+    try {
+      const objectUrl = receiptUrl.startsWith('/api/')
+        ? await api.fetchAuthorizedBlobUrl(receiptUrl)
+        : receiptUrl;
+      setReceiptZoomUrl(objectUrl);
+    } catch (err) {
+      setAdminToast({ type: 'error', msg: err.message || 'خطا در دریافت تصویر فیش' });
+    }
+  };
+
   const handlePaymentDecision = async (paymentId, approve) => {
     setAdminToast(null);
     try {
@@ -274,7 +295,7 @@ export default function AdminCustomerPanel({
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <button
                       type="button"
-                      onClick={() => setReceiptZoomUrl(p.receiptImageUrl)}
+                      onClick={() => handleViewReceipt(p.receiptImageUrl)}
                       className="px-2.5 py-1.5 rounded-lg bg-gray-900 hover:bg-gray-800 border border-gray-700 text-[11px] text-blue-300 font-bold"
                     >
                       🖼️ مشاهده فیش
@@ -305,13 +326,13 @@ export default function AdminCustomerPanel({
 
           {receiptZoomUrl && (
             <div
-              onClick={() => setReceiptZoomUrl(null)}
+              onClick={closeReceiptModal}
               className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4"
             >
               <div onClick={(e) => e.stopPropagation()} className="max-w-md w-full bg-gray-900 border border-gray-700 rounded-2xl p-3 space-y-2">
                 <div className="flex justify-between items-center text-xs font-bold text-white">
                   <span>تصویر فیش واریزی</span>
-                  <button type="button" onClick={() => setReceiptZoomUrl(null)} className="px-2 py-0.5 bg-gray-800 rounded">✕</button>
+                  <button type="button" onClick={closeReceiptModal} className="px-2 py-0.5 bg-gray-800 rounded">✕</button>
                 </div>
                 <img src={receiptZoomUrl} alt="Payment Receipt" className="w-full max-h-[70vh] object-contain rounded-xl bg-black" />
               </div>

@@ -3,10 +3,10 @@ from fastapi import Header, Request, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.session import AsyncSessionLocal
-from app.core.security import verify_telegram_init_data, AuthenticatedUser
+from app.core.security import authenticate_request_credentials, AuthenticatedUser
 from app.core.access_control import AccessControl
 from app.core.rate_limiter import RateLimiter
-from app.core.exceptions import AuthorizationError, MaintenanceModeActive
+from app.core.exceptions import AuthorizationError, MaintenanceModeActive, UserBannedError
 from app.core.dynamic_config import DynamicConfig
 from app.core.config import settings
 
@@ -23,66 +23,73 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
             await session.close()
 
 
-async def get_current_user(
-    request: Request,
-    x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data")
-) -> AuthenticatedUser:
-    """
-    Validates Telegram WebApp signature, applies maintenance mode,
-    checks in-memory ban status, and enforces rate limits.
-    """
-    # 1. Authenticate user from header
-    user = verify_telegram_init_data(x_telegram_init_data)
-
-    # 2. Check Maintenance Mode
-    is_admin = user.role == "ADMIN" or user.id in settings.SUPER_ADMIN_IDS
-    if DynamicConfig.get("maintenance_mode", False) and not is_admin:
-        raise MaintenanceModeActive()
-
-    # 3. Check In-Memory Ban & Restriction
-    is_write = request.method not in ["GET", "HEAD", "OPTIONS"]
-    AccessControl.check_access(user.id, is_heavy_or_write=is_write)
-
-    # 4. Standard Rate Limit Check
-    RateLimiter.check_rate_limit(user.id, is_heavy=False, username=user.username)
-
-    return user
-
-
-async def require_admin(
-    user: AuthenticatedUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
-) -> AuthenticatedUser:
-    """Enforces that the current authenticated user has administrative privileges (DB role as source of truth)."""
-    if user.role == "ADMIN" or user.id in settings.SUPER_ADMIN_IDS:
-        return user
-
-    from app.repositories.user_repo import UserRepository
-    db_user = await UserRepository(db).get_by_id(user.id)
-    if db_user and db_user.role == "ADMIN":
-        user.role = "ADMIN"
-        return user
-
-    raise AuthorizationError("دسترسی به بخش مدیریت فقط برای ادمین‌های سیستم مجاز است.")
-
-
-async def require_vip_role(
-    user: AuthenticatedUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
-) -> AuthenticatedUser:
-    """Enforces active VIP or ADMIN status against the DB (including subscription expiration checks)."""
+async def resolve_authoritative_role(user: AuthenticatedUser, db: AsyncSession) -> str:
+    """Shared DB-authoritative role, ban, and VIP subscription expiration resolver (Zero Trust)."""
     from app.repositories.user_repo import UserRepository
 
     user_repo = UserRepository(db)
     db_user = await user_repo.get_by_id(user.id)
 
-    # Mock/super-admin fallback only if user explicitly carries ADMIN privileges in verified token/config
-    if db_user is None:
-        if user.role == "ADMIN" or user.id in settings.SUPER_ADMIN_IDS:
-            return user
-        raise AuthorizationError("دسترسی به سوپرچارت فقط برای کاربران VIP فعال مجاز است.")
+    if db_user is not None:
+        if db_user.status in ("BANNED", "TEMP_BANNED"):
+            AccessControl.set_user_restriction(
+                user_id=db_user.id,
+                status=db_user.status,
+                banned_until=db_user.banned_until,
+                ban_reason=db_user.ban_reason,
+                role=db_user.role,
+            )
+            AccessControl.check_access(db_user.id, is_heavy_or_write=True)
+        if user.id in settings.SUPER_ADMIN_IDS:
+            return "ADMIN"
+        return await user_repo.resolve_effective_role(db_user)
 
-    effective_role = "ADMIN" if user.role == "ADMIN" else await user_repo.resolve_effective_role(db_user)
+    if user.id in settings.SUPER_ADMIN_IDS:
+        return "ADMIN"
+    if settings.ENV_MODE.lower() == "development" and user.is_mock and user.role == "ADMIN":
+        return "ADMIN"
+    return "USER"
+
+
+async def get_current_user(
+    request: Request,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
+) -> AuthenticatedUser:
+    """
+    Validates short-lived Bearer JWT (or signed dev initData in development only),
+    applies maintenance mode, checks ban status, and enforces API rate limits.
+    """
+    user = authenticate_request_credentials(authorization, x_telegram_init_data)
+
+    is_admin = user.role == "ADMIN" or user.id in settings.SUPER_ADMIN_IDS
+    if DynamicConfig.get("maintenance_mode", False) and not is_admin:
+        raise MaintenanceModeActive()
+
+    is_write = request.method not in ("GET", "HEAD", "OPTIONS")
+    AccessControl.check_access(user.id, is_heavy_or_write=is_write)
+    RateLimiter.check_rate_limit(user.id, is_heavy=False, username=user.username)
+    return user
+
+
+async def require_admin(
+    user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> AuthenticatedUser:
+    """Enforces administrative privileges strictly against SUPER_ADMIN_IDS or DB role."""
+    effective_role = await resolve_authoritative_role(user, db)
+    if effective_role == "ADMIN":
+        user.role = "ADMIN"
+        return user
+    raise AuthorizationError("دسترسی به بخش مدیریت فقط برای ادمین‌های سیستم مجاز است.")
+
+
+async def require_vip_role(
+    user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> AuthenticatedUser:
+    """Enforces active VIP or ADMIN status against the DB (including subscription expiration)."""
+    effective_role = await resolve_authoritative_role(user, db)
     if effective_role not in ("VIP", "ADMIN"):
         raise AuthorizationError("اشتراک VIP شما فعال نیست یا منقضی شده است.")
 
@@ -93,4 +100,30 @@ async def require_vip_role(
 def check_heavy_limit(user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
     """Enforces strict rate limits on heavy CPU/IO endpoints (chart generation & upload)."""
     RateLimiter.check_rate_limit(user.id, is_heavy=True, username=user.username)
+    return user
+
+
+def check_trade_create_limit(user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
+    """Enforces strict per-minute trade creation limit to prevent DB and chart rendering spam."""
+    limit = int(DynamicConfig.get("trade_create_rate_limit_per_min", 10))
+    RateLimiter.check_action_limit(
+        action="trade_create",
+        subject_id=user.id,
+        limit=limit,
+        window_seconds=60.0,
+        message=f"سقف مجاز ثبت معامله در دقیقه ({limit}) تکمیل شد. لطفاً کمی صبر کنید.",
+    )
+    return user
+
+
+def check_ai_limit(user: AuthenticatedUser = Depends(require_vip_role)) -> AuthenticatedUser:
+    """Enforces VIP-only access + strict hourly quota (default 3/hour) on AI analysis."""
+    limit = int(DynamicConfig.get("ai_rate_limit_per_hour", 3))
+    RateLimiter.check_action_limit(
+        action="ai_analyze",
+        subject_id=user.id,
+        limit=limit,
+        window_seconds=3600.0,
+        message=f"سقف مجاز تحلیل هوش مصنوعی ({limit} درخواست در ساعت) به پایان رسید. لطفاً ساعتی دیگر تلاش کنید.",
+    )
     return user

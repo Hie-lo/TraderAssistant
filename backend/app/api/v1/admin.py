@@ -1,17 +1,21 @@
+import os
 from typing import List, Dict, Any, Optional
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_admin
 from app.core.security import AuthenticatedUser
 from app.core.config import settings
 from app.core.dynamic_config import DynamicConfig
+from app.core.exceptions import NotFoundError
 from app.database.seed import DEFAULT_SETTINGS
 from app.repositories.user_repo import UserRepository
 from app.repositories.payment_repo import PaymentRepository
 from app.repositories.system_repo import SystemRepository
 from app.services.admin_service import AdminService
 from app.services.channel_service import ChannelService
+from app.services.chart_service import RECEIPTS_DIR
 from app.services.subscription_service import SubscriptionService
 from app.schemas.admin_schema import (
     UpdateUserStatusSchema,
@@ -27,8 +31,8 @@ router = APIRouter(prefix="/admin", tags=["Admin"])
 
 @router.get("/users", response_model=List[AdminUserItemSchema])
 async def list_users(
-    limit: int = 50,
-    offset: int = 0,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
     admin_user: AuthenticatedUser = Depends(require_admin),
     db: AsyncSession = Depends(get_db)
 ):
@@ -107,7 +111,7 @@ async def update_dynamic_config(
 
 @router.get("/audit-logs")
 async def list_audit_logs(
-    limit: int = 50,
+    limit: int = Query(50, ge=1, le=200),
     admin_user: AuthenticatedUser = Depends(require_admin),
     db: AsyncSession = Depends(get_db)
 ):
@@ -175,14 +179,39 @@ async def update_channel_template(
 @router.get("/payments")
 async def list_payments_for_admin(
     status: Optional[str] = "PENDING",
-    limit: int = 100,
+    limit: int = Query(100, ge=1, le=200),
     admin_user: AuthenticatedUser = Depends(require_admin),
     db: AsyncSession = Depends(get_db)
 ):
     """Lists payment receipts for admin verification (PENDING by default, or ALL)."""
     filter_val = None if (status and status.upper() == "ALL") else status
     rows = await PaymentRepository(db).list_with_users(status_filter=filter_val, limit=limit)
-    return [SubscriptionService.serialize_payment(p, u) for p, u in rows]
+    items = []
+    for p, u in rows:
+        item = SubscriptionService.serialize_payment(p, u)
+        item["receiptImageUrl"] = f"/api/v1/admin/payments/{p.id}/receipt"
+        items.append(item)
+    return items
+
+
+@router.get("/payments/{payment_id}/receipt")
+async def get_payment_receipt_image(
+    payment_id: int,
+    admin_user: AuthenticatedUser = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Admin-only protected endpoint serving uploaded VIP receipt images (never publicly mounted)."""
+    payment = await PaymentRepository(db).get_by_id(payment_id)
+    if not payment or not payment.receipt_image_url:
+        raise NotFoundError("تصویر فیش یافت نشد.")
+
+    filename = os.path.basename(payment.receipt_image_url)
+    filepath = os.path.abspath(os.path.join(RECEIPTS_DIR, filename))
+    receipts_root = os.path.abspath(RECEIPTS_DIR)
+    if not filepath.startswith(receipts_root + os.sep) or not os.path.exists(filepath):
+        raise NotFoundError("فایل فیش در سرور موجود نیست.")
+
+    return FileResponse(filepath, media_type="image/webp")
 
 
 @router.post("/payments/{payment_id}/approve")

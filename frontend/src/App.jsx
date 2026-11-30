@@ -206,6 +206,21 @@ const App = () => {
 
   // --- 1. Load Initial Bootstrap Data from Backend & Sync Telegram User ---
   useEffect(() => {
+    // Zero-Trust: force-revert tampered client VIP/ADMIN UI state if backend rejects with 403
+    api.setOnForbidden((endpoint) => {
+      if (
+        endpoint.includes('/api/v1/market/') || endpoint.includes('/api/v1/ai/') ||
+        endpoint.includes('/api/v1/admin/') ||
+        endpoint.includes('/regenerate-chart') ||
+        endpoint.includes('/publish')
+      ) {
+        setUserRole('USER');
+        setSubscriptionEndDate(null);
+        setIsAdminDrawerOpen(false);
+        setActiveTab((prev) => (prev === 'admin' ? 'calc' : prev));
+      }
+    });
+
     // Auto-expand window to maximum available dimensions in Telegram Desktop & Mobile
     if (typeof window !== 'undefined' && window.Telegram?.WebApp) {
       try {
@@ -299,6 +314,7 @@ const App = () => {
     loadBootstrap();
     return () => {
       isMounted = false;
+      api.setOnForbidden(null);
     };
   }, []);
 
@@ -376,12 +392,14 @@ const App = () => {
       for (const url of endpoints) {
         try {
           const isBackendFallback = url.startsWith('/api/');
-          const fetchHeaders = isBackendFallback
-            ? { 'X-Telegram-Init-Data': window.Telegram?.WebApp?.initData || 'DEV_MOCK_USER' }
-            : undefined;
-          const res = await fetch(url, { signal: controller.signal, headers: fetchHeaders });
-          if (!res.ok) continue;
-          const tickers = await res.json();
+          let tickers = null;
+          if (isBackendFallback) {
+            tickers = await api.getPairs(controller.signal);
+          } else {
+            const res = await fetch(url, { signal: controller.signal });
+            if (!res.ok) continue;
+            tickers = await res.json();
+          }
           if (!Array.isArray(tickers) || isCancelled) return;
 
           const excludedRegex = /^(USDC|FDUSD|TUSD|USDP|BUSD|DAI|EUR|GBP|AUD|TRY|BRL|ARS|PAXG|AEUR|USDE|EURI)USDT$|.*(UP|DOWN|BULL|BEAR)USDT$/i;
@@ -2891,6 +2909,10 @@ const App = () => {
               marketPrices={marketPrices}
               initialSymbol={selectedPair?.symbol || 'BTCUSDT'}
               onOpenVipModal={() => setIsVipModalOpen(true)}
+              onForceVipLock={() => {
+                setUserRole('USER');
+                setSubscriptionEndDate(null);
+              }}
             />
           ) : (
             <VipChartOverlay onOpenVipModal={() => setIsVipModalOpen(true)} />

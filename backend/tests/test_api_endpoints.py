@@ -940,12 +940,12 @@ async def test_superchart_klines_vip_gating_and_failsafe_503(monkeypatch):
 
 
 def test_superchart_websocket_stream_vip_gating_and_push(monkeypatch):
-    """Verify WebSocket /api/v1/market/stream rejects non-VIPs, broadcasts live ticks, and cleans up rooms."""
+    """Verify WebSocket /api/v1/market/stream rejects unauthenticated/non-VIPs, accepts first-message JWT, and pushes ticks."""
     import asyncio
     from unittest.mock import AsyncMock
     from fastapi.testclient import TestClient
     from starlette.websockets import WebSocketDisconnect
-    from app.core.security import AuthenticatedUser
+    from app.core.security import AuthenticatedUser, create_access_token
     from app.api.v1 import market as market_router_mod
     from app.services.market_service import MarketService
 
@@ -964,25 +964,27 @@ def test_superchart_websocket_stream_vip_gating_and_push(monkeypatch):
 
     monkeypatch.setattr(MarketService, "stream_exchange_klines", fake_stream)
 
-    # 1. Normal USER denied (4403 close)
-    monkeypatch.setattr(
-        market_router_mod,
-        "verify_telegram_init_data",
-        lambda _raw: AuthenticatedUser(id=555299, first_name="Free", role="USER"),
-    )
+    free_token, _ = create_access_token(AuthenticatedUser(id=555299, first_name="Free", role="USER"))
+    admin_token, _ = create_access_token(AuthenticatedUser(id=111111111, first_name="Admin", role="ADMIN"))
+
     with TestClient(app) as client:
+        # 1. Invalid / missing auth frame rejected (4401 close)
+        with pytest.raises(WebSocketDisconnect) as bad_auth_exc:
+            with client.websocket_connect("/api/v1/market/stream?symbol=BTCUSDT&timeframe=15m") as ws:
+                ws.send_json({"type": "auth", "token": "invalid.jwt.token"})
+                ws.receive_json()
+        assert bad_auth_exc.value.code == 4401
+
+        # 2. Normal USER denied (4403 close) even with valid JWT
         with pytest.raises(WebSocketDisconnect) as exc_info:
-            with client.websocket_connect("/api/v1/market/stream?symbol=BTCUSDT&timeframe=15m&init_data=TEST"):
-                pass
+            with client.websocket_connect("/api/v1/market/stream?symbol=BTCUSDT&timeframe=15m") as ws:
+                ws.send_json({"type": "auth", "token": free_token})
+                ws.receive_json()
         assert exc_info.value.code == 4403
 
-        # 2. ADMIN/VIP receives initial snapshot + streamed live tick with ms timestamp
-        monkeypatch.setattr(
-            market_router_mod,
-            "verify_telegram_init_data",
-            lambda _raw: AuthenticatedUser(id=111111111, first_name="Admin", role="ADMIN"),
-        )
-        with client.websocket_connect("/api/v1/market/stream?symbol=BTCUSDT&timeframe=15m&init_data=TEST") as ws:
+        # 3. ADMIN/VIP first-message JWT auth receives initial snapshot + streamed live tick with ms timestamp
+        with client.websocket_connect("/api/v1/market/stream?symbol=BTCUSDT&timeframe=15m") as ws:
+            ws.send_json({"type": "auth", "token": admin_token})
             msg1 = ws.receive_json()
             assert set(msg1.keys()) == {"timestamp", "open", "high", "low", "close", "volume"}
             assert msg1["timestamp"] == 1700000900000
@@ -995,3 +997,4 @@ def test_superchart_websocket_stream_vip_gating_and_push(monkeypatch):
 
         assert market_router_mod.connection_manager._rooms == {}
         assert market_router_mod.connection_manager._tasks == {}
+        assert market_router_mod.connection_manager._user_sockets == {}

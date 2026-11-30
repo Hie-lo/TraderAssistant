@@ -91,3 +91,259 @@ def test_init_data_enforces_strict_one_hour_ttl(monkeypatch):
     expired_init_data = _build_signed_init_data(settings.BOT_TOKEN, now - 3605)
     with pytest.raises(AuthenticationError):
         verify_telegram_init_data(expired_init_data)
+
+    future_init_data = _build_signed_init_data(settings.BOT_TOKEN, now + 300)
+    with pytest.raises(AuthenticationError):
+        verify_telegram_init_data(future_init_data)
+
+
+@pytest.mark.asyncio
+async def test_jwt_exchange_revocation_and_production_zero_trust(monkeypatch):
+    """Verify HMAC initData -> short-lived JWT flow, alg=none rejection, logout/user revocation, and strict prod mode."""
+    import base64
+    from httpx import AsyncClient, ASGITransport
+    from app.main import app
+    from app.core.security import (
+        TokenRevocationStore,
+        create_access_token,
+        verify_access_token,
+    )
+    from app.database.session import AsyncSessionLocal
+    from app.models.user import User
+    from sqlalchemy import delete
+
+    TokenRevocationStore.clear()
+    monkeypatch.setattr(settings, "ENV_MODE", "production")
+    monkeypatch.setattr(settings, "BOT_TOKEN", "7999999999:AAHardenedTestBotTokenValue")
+    monkeypatch.setattr(settings, "JWT_SECRET", "test-prod-jwt-signing-secret-32chars")
+
+    uid = 777123
+    signed_init = _build_signed_init_data(settings.BOT_TOKEN, int(time.time()) - 10, user_id=uid)
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            # 1. Production mode rejects DEV_MOCK_USER and raw initData without Bearer JWT
+            r_mock = await ac.post("/api/v1/auth/telegram", headers={"X-Telegram-Init-Data": "DEV_MOCK_USER"})
+            assert r_mock.status_code == 401
+
+            r_raw_bootstrap = await ac.get("/api/v1/bootstrap", headers={"X-Telegram-Init-Data": signed_init})
+            assert r_raw_bootstrap.status_code == 401
+
+            # 2. Valid HMAC initData exchanges cleanly for short-lived Bearer JWT
+            r_auth = await ac.post("/api/v1/auth/telegram", headers={"X-Telegram-Init-Data": signed_init})
+            assert r_auth.status_code == 200
+            token_data = r_auth.json()
+            jwt_token = token_data["accessToken"]
+            assert token_data["tokenType"] == "bearer"
+            assert 60 <= token_data["expiresIn"] <= 3600
+
+            r_boot = await ac.get("/api/v1/bootstrap", headers={"Authorization": f"Bearer {jwt_token}"})
+            assert r_boot.status_code == 200
+            assert r_boot.json()["user"]["id"] == uid
+
+            # 3. Logout immediately revokes token by jti
+            r_logout = await ac.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {jwt_token}"})
+            assert r_logout.status_code == 200
+
+            r_after_logout = await ac.get("/api/v1/bootstrap", headers={"Authorization": f"Bearer {jwt_token}"})
+            assert r_after_logout.status_code == 401
+
+        # 4. Reject forged alg=none JWT and user-wide revocation
+        header_none = base64.urlsafe_b64encode(b'{"alg":"none","typ":"JWT"}').rstrip(b"=").decode()
+        payload_none = base64.urlsafe_b64encode(
+            json.dumps({"sub": str(uid), "iat": int(time.time()), "exp": int(time.time()) + 300, "jti": "x"}).encode()
+        ).rstrip(b"=").decode()
+        with pytest.raises(AuthenticationError):
+            verify_access_token(f"{header_none}.{payload_none}.")
+
+        fresh_token, _ = create_access_token(AuthenticatedUser(id=uid, first_name="Tester", role="USER"))
+        assert verify_access_token(fresh_token).id == uid
+        TokenRevocationStore.revoke_user_tokens(uid)
+        with pytest.raises(AuthenticationError):
+            verify_access_token(fresh_token)
+    finally:
+        TokenRevocationStore.clear()
+        async with AsyncSessionLocal() as session:
+            await session.execute(delete(User).where(User.id == uid))
+            await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_ssti_sandbox_rate_limits_and_receipt_protection():
+    """Verify Jinja2 SSTI blocking, trade/heavy rate limits, and private receipt protection."""
+    from types import SimpleNamespace
+    from httpx import AsyncClient, ASGITransport
+    from app.main import app
+    from app.api.deps import get_current_user
+    from app.services.channel_service import ChannelService
+    from app.core.exceptions import BusinessValidationError
+
+    # 1. SandboxedEnvironment must block access to __class__ / __subclasses__
+    dummy_trade = SimpleNamespace(
+        id="t1",
+        pair="BTC / USDT",
+        symbol="BTCUSDT",
+        base_asset="BTC",
+        is_long=True,
+        entry_price=60000,
+        stop_loss=59000,
+        take_profit=62000,
+        position_size=0.1,
+        required_margin=600,
+        leverage=10,
+        risk_amount=100,
+        potential_profit=200,
+        rr_ratio=2,
+        status="OPEN",
+        strategy_name="Price Action",
+        entry_reason="",
+        notes="",
+        created_at=None,
+        has_chart_snapshot=False,
+        chart_timeframe="15m",
+        chart_image_url=None,
+        is_custom_chart=False,
+        realized_pnl=0,
+        telegram_message_id=None,
+    )
+    with pytest.raises(BusinessValidationError):
+        ChannelService.render_caption(dummy_trade, template_str="{{ ''.__class__.__mro__[1].__subclasses__() }}")
+
+    # 2. Trade creation rate limit (action bucket) triggers 429 cleanly
+    RateLimiter._action_requests.clear()
+    RateLimiter._general_requests.clear()
+    uid_spam = 889900
+    for _ in range(10):
+        RateLimiter.check_action_limit("trade_create", uid_spam, limit=10, window_seconds=60.0)
+    with pytest.raises(RateLimitExceeded):
+        RateLimiter.check_action_limit("trade_create", uid_spam, limit=10, window_seconds=60.0)
+    RateLimiter._action_requests.clear()
+
+    # 3. Unmounted /static/receipts, RBAC on /admin/payments/{id}/receipt, and sanitized 500 handler
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(id=555333, first_name="Regular", role="USER")
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test") as ac:
+            r_static = await ac.get("/static/receipts/secret.webp")
+            assert r_static.status_code == 404
+            r_receipt = await ac.get("/api/v1/admin/payments/1/receipt")
+            assert r_receipt.status_code == 403
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+    # 4. Global 500 handler never leaks Python traceback or exception message to client
+    from starlette.requests import Request as StarletteRequest
+    from app.main import global_exception_handler
+
+    scope = {"type": "http", "method": "GET", "path": "/boom", "query_string": b"", "headers": []}
+    resp = await global_exception_handler(StarletteRequest(scope), RuntimeError("DB_PASSWORD_LEAK_SECRET"))
+    assert resp.status_code == 500
+    body_text = resp.body.decode("utf-8")
+    assert "Internal Server Error" in body_text
+    assert "DB_PASSWORD_LEAK_SECRET" not in body_text
+    assert "Traceback" not in body_text
+
+
+@pytest.mark.asyncio
+async def test_ai_chart_validator_vip_gating_ratelimit_and_failsafe(monkeypatch):
+    """Verify POST /api/v1/ai/analyze-chart enforces VIP gate, non-empty shapes, offline fallback, 503 timeout, and 3/hr limit."""
+    import httpx
+    from httpx import AsyncClient, ASGITransport
+    from app.main import app
+    from app.api.deps import get_current_user
+    from app.database.session import AsyncSessionLocal
+    from app.models.user import User
+    from app.repositories.user_repo import UserRepository
+    from sqlalchemy import delete
+
+    uid_free = 661100
+    uid_vip = 662200
+    async with AsyncSessionLocal() as session:
+        await UserRepository(session).get_or_create(telegram_id=uid_free, first_name="FreeAI", role="USER")
+        await UserRepository(session).get_or_create(telegram_id=uid_vip, first_name="VipAI", role="VIP")
+
+    RateLimiter._action_requests.clear()
+    RateLimiter._general_requests.clear()
+
+    valid_payload = {
+        "symbol": "BTCUSDT",
+        "timeframe": "15m",
+        "candles": [
+            {"timestamp": 1700000000000 + i * 900000, "open": 60000 + i * 20, "high": 60100 + i * 20, "low": 59950 + i * 20, "close": 60050 + i * 20, "volume": 12.5}
+            for i in range(10)
+        ],
+        "shapes": [
+            {
+                "name": "segment",
+                "color": "#3b82f6",
+                "points": [
+                    {"timestamp": 1700000000000, "value": 59900},
+                    {"timestamp": 1700005400000, "value": 60250},
+                ],
+            }
+        ],
+        "indicators": [{"name": "VOL", "paneId": "pane_vol"}],
+    }
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            # 1. Free user blocked -> 403
+            app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(id=uid_free, first_name="FreeAI", role="USER")
+            r_free = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
+            assert r_free.status_code == 403
+
+            # 2. VIP with empty shapes rejected -> 422 (and reset counter so quota test measures 3 analyses)
+            app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(id=uid_vip, first_name="VipAI", role="VIP")
+            r_empty = await ac.post("/api/v1/ai/analyze-chart", json={**valid_payload, "shapes": []})
+            assert r_empty.status_code == 422
+            RateLimiter._action_requests.clear()
+
+            # 3. Missing LLM_API_KEY -> graceful deterministic fallback (consumes quota #1)
+            monkeypatch.setattr(settings, "LLM_API_KEY", "")
+            r_fb = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
+            assert r_fb.status_code == 200
+            fb_data = r_fb.json()
+            assert fb_data["isFallback"] is True
+            assert fb_data["provider"] == "heuristic-fallback"
+            assert "BTCUSDT" in fb_data["analysis"]
+
+            # 4. External LLM timeout -> clean 503 without leaking secret key (consumes quota #2)
+            monkeypatch.setattr(settings, "LLM_API_KEY", "sk-secret-do-not-leak-value")
+            monkeypatch.setattr(settings, "LLM_PROVIDER", "openai")
+            orig_async_post = httpx.AsyncClient.post
+
+            async def timeout_post(self, url, *args, **kwargs):
+                if "openai.com" in str(url):
+                    raise httpx.ReadTimeout("upstream timeout sk-secret-do-not-leak-value")
+                return await orig_async_post(self, url, *args, **kwargs)
+
+            monkeypatch.setattr(httpx.AsyncClient, "post", timeout_post)
+            r_timeout = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
+            assert r_timeout.status_code == 503
+            assert "sk-secret-do-not-leak-value" not in r_timeout.text
+
+            # 5. Live LLM success (consumes quota #3) -> 4th call blocked with 429
+            class FakeResp:
+                def raise_for_status(self):
+                    return None
+
+                def json(self):
+                    return {"choices": [{"message": {"content": "### AI Review\n- Valid support."}}]}
+
+            async def ok_post(self, url, *args, **kwargs):
+                if "openai.com" in str(url):
+                    return FakeResp()
+                return await orig_async_post(self, url, *args, **kwargs)
+
+            monkeypatch.setattr(httpx.AsyncClient, "post", ok_post)
+            r_ok = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
+            assert r_ok.status_code == 200
+            assert r_ok.json()["isFallback"] is False
+
+            r_limit = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
+            assert r_limit.status_code == 429
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+        RateLimiter._action_requests.clear()
+        async with AsyncSessionLocal() as session:
+            await session.execute(delete(User).where(User.id.in_([uid_free, uid_vip])))
+            await session.commit()

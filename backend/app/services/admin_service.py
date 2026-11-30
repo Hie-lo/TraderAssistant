@@ -9,6 +9,7 @@ from app.core.access_control import AccessControl
 from app.core.dynamic_config import DynamicConfig
 from app.core.exceptions import NotFoundError, BusinessValidationError
 from app.core.logger import logger
+from app.core.security import TokenRevocationStore
 
 
 class AdminService:
@@ -48,7 +49,7 @@ class AdminService:
             banned_until=banned_until
         )
 
-        # Update in-memory AccessControl cache
+        # Update in-memory AccessControl cache & revoke active JWTs when restricting/banning
         AccessControl.set_user_restriction(
             user_id=target_user_id,
             status=new_status,
@@ -56,6 +57,8 @@ class AdminService:
             ban_reason=ban_reason,
             role=user.role
         )
+        if new_status != "ACTIVE":
+            TokenRevocationStore.revoke_user_tokens(target_user_id)
 
         # Audit log
         await system_repo.add_audit_log(

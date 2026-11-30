@@ -1,7 +1,8 @@
 import os
 import html
 from typing import Optional, Dict, Any, Union
-from jinja2 import Environment, TemplateSyntaxError
+from jinja2 import TemplateSyntaxError
+from jinja2.sandbox import SandboxedEnvironment
 from aiogram.types import FSInputFile
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,7 +19,7 @@ from app.repositories.trade_repo import TradeRepository
 from app.services.chart_service import ChartService, AUTO_CHARTS_DIR, CUSTOM_CHARTS_DIR
 from app.services.trade_service import TradeService
 
-_jinja_env = Environment(autoescape=False)
+_jinja_env = SandboxedEnvironment(autoescape=False)
 TELEGRAM_CAPTION_LIMIT = 1024
 
 
@@ -117,7 +118,7 @@ class ChannelService:
             rendered = _jinja_env.from_string(tpl_source).render(**context).strip()
         except Exception as exc:
             logger.error(f"Jinja2 template rendering failed for trade {trade.id}: {exc}")
-            raise BusinessValidationError(f"خطا در رندر قالب پیام: {exc}")
+            raise BusinessValidationError("خطا در رندر قالب پیام کانال.")
 
         if len(rendered) > TELEGRAM_CAPTION_LIMIT:
             rendered = rendered[: TELEGRAM_CAPTION_LIMIT - 3] + "..."

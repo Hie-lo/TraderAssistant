@@ -85,7 +85,7 @@ class ChartStreamManager {
     this._pollController = null;
     this._hasInitialData = false;
     this._sessionToken = 0;
-    this._lastWsMessageAt = 0;
+    this._onAccessDenied = null;
 
     this._throttledPush = createThrottle((candle) => {
       if (!this._chart || !this._hasInitialData) return;
@@ -114,6 +114,10 @@ class ChartStreamManager {
     this._hasInitialData = Boolean(ready);
   }
 
+  setOnAccessDenied(handler) {
+    this._onAccessDenied = typeof handler === 'function' ? handler : null;
+  }
+
   connect(symbol, timeframe) {
     if (!symbol || !timeframe) return;
     if (
@@ -130,11 +134,27 @@ class ChartStreamManager {
     this._timeframe = timeframe;
     const token = ++this._sessionToken;
 
-    const openSocket = () => {
+    const openSocket = async (forceRefreshToken = false) => {
       if (token !== this._sessionToken || !this._chart) return;
       try {
+        const jwt = await api.getAccessToken(forceRefreshToken);
+        if (token !== this._sessionToken || !this._chart) return;
+
+        // Keep auth token out of WS query string; authenticate immediately in first frame
         const ws = new WebSocket(api.getMarketStreamUrl(symbol, timeframe));
         this._ws = ws;
+
+        ws.onopen = () => {
+          if (token !== this._sessionToken) {
+            ws.close();
+            return;
+          }
+          try {
+            ws.send(JSON.stringify({ type: 'auth', token: jwt }));
+          } catch (e) {
+            ws.close();
+          }
+        };
 
         ws.onmessage = (evt) => {
           if (token !== this._sessionToken) return;
@@ -156,17 +176,29 @@ class ChartStreamManager {
           }
         };
 
-        ws.onclose = () => {
+        ws.onclose = (evt) => {
           if (token !== this._sessionToken) return;
           this._ws = null;
-          this._reconnectTimer = setTimeout(openSocket, 3000);
+          if (evt?.code === 4403) {
+            this.disconnect();
+            this._onAccessDenied?.('دسترسی VIP شما معتبر نیست یا منقضی شده است.');
+            return;
+          }
+          const refreshNext = evt?.code === 4401;
+          const delayMs = evt?.code === 4429 ? 10000 : 3000;
+          this._reconnectTimer = setTimeout(() => openSocket(refreshNext), delayMs);
         };
       } catch (e) {
-        this._reconnectTimer = setTimeout(openSocket, 3000);
+        if (e?.status === 403) {
+          this.disconnect();
+          this._onAccessDenied?.(e.message || 'دسترسی VIP غیرفعال است.');
+          return;
+        }
+        this._reconnectTimer = setTimeout(() => openSocket(false), 3000);
       }
     };
 
-    openSocket();
+    openSocket(false);
 
     // Resilient REST polling backup when WS is disconnected or silent (> 3.5s)
     this._pollController = new AbortController();
@@ -195,7 +227,10 @@ class ChartStreamManager {
           }
         }
       } catch (e) {
-        // Ignore transient poll failures; WS auto-reconnect continues
+        if (e?.status === 403) {
+          this.disconnect();
+          this._onAccessDenied?.(e.message || 'دسترسی VIP غیرفعال است.');
+        }
       }
     }, 3000);
   }

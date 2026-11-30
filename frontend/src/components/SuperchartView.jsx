@@ -13,6 +13,8 @@ import {
   ChevronDown,
   Search,
   SlidersHorizontal,
+  Brain,
+  Loader2,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { chartStreamManager, normalizeCandlePayload } from '../services/ChartStreamManager';
@@ -222,6 +224,7 @@ const SuperchartView = ({
   marketPrices = {},
   initialSymbol = 'BTCUSDT',
   onOpenVipModal,
+  onForceVipLock,
 }) => {
   const wrapperRef = useRef(null);
   const containerRef = useRef(null);
@@ -258,6 +261,10 @@ const SuperchartView = ({
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [errorBanner, setErrorBanner] = useState(null);
   const [retryNonce, setRetryNonce] = useState(0);
+  const [isAnalyzingAi, setIsAnalyzingAi] = useState(false);
+  const [aiResult, setAiResult] = useState(null);
+  const [aiToast, setAiToast] = useState(null);
+  const aiToastTimerRef = useRef(null);
 
   const symbolRef = useRef(symbol);
   symbolRef.current = symbol;
@@ -722,6 +729,7 @@ const SuperchartView = ({
           callback([], false);
 
           if (err?.status === 403) {
+            onForceVipLock?.();
             setErrorBanner({
               message: err.message || 'اشتراک VIP فعال مورد نیاز است.',
               isVipError: true,
@@ -768,11 +776,15 @@ const SuperchartView = ({
   // 5. Phase 1: Bind ChartStreamManager singleton strictly outside React tick state
   useEffect(() => {
     if (!isChartReady || !chartRef.current) return undefined;
+    chartStreamManager.setOnAccessDenied(() => {
+      onForceVipLock?.();
+    });
     chartStreamManager.connect(symbol, timeframe);
     return () => {
+      chartStreamManager.setOnAccessDenied(null);
       chartStreamManager.disconnect();
     };
-  }, [isChartReady, symbol, timeframe]);
+  }, [isChartReady, symbol, timeframe, onForceVipLock]);
 
   // Memory-safe Floating Drag Handle pointer/touch handler
   const startHandleDrag = (startEvent) => {
@@ -945,6 +957,104 @@ const SuperchartView = ({
     window.requestAnimationFrame(syncSeparatorHandles);
   };
 
+  useEffect(() => {
+    return () => {
+      if (aiToastTimerRef.current) window.clearTimeout(aiToastTimerRef.current);
+    };
+  }, []);
+
+  const showAiToast = useCallback((message) => {
+    setAiToast(message);
+    if (aiToastTimerRef.current) window.clearTimeout(aiToastTimerRef.current);
+    aiToastTimerRef.current = window.setTimeout(() => {
+      setAiToast(null);
+    }, 4500);
+  }, []);
+
+  const handleAnalyzeWithAi = async () => {
+    const chart = chartRef.current;
+    if (!chart || isAnalyzingAi) return;
+
+    const rawOverlays = chart.getOverlays?.() || [];
+    const shapes = rawOverlays
+      .filter((ov) => Array.isArray(ov.points) && ov.points.length > 0)
+      .map((ov) => ({
+        id: ov.id ? String(ov.id) : undefined,
+        name: ov.name || 'trendline',
+        color: ov.styles?.line?.color || '#3b82f6',
+        points: ov.points.map((pt) => ({
+          timestamp: pt.timestamp ?? null,
+          dataIndex: pt.dataIndex ?? null,
+          value: pt.value ?? null,
+        })),
+      }));
+
+    if (shapes.length === 0) {
+      showAiToast('Please draw at least one trendline or support/resistance before asking the AI.');
+      return;
+    }
+
+    const rawCandles = (chart.getDataList?.() || []).slice(-50);
+    if (rawCandles.length === 0) {
+      showAiToast('داده‌های کندل هنوز بارگذاری نشده است. لطفاً چند لحظه صبر کنید.');
+      return;
+    }
+
+    const candles = rawCandles.map((c) => ({
+      timestamp: Number(c.timestamp),
+      open: Number(c.open),
+      high: Number(c.high),
+      low: Number(c.low),
+      close: Number(c.close),
+      volume: Number(c.volume ?? 0),
+    }));
+
+    const indicators = (chart.getIndicators?.() || []).map((ind) => ({
+      name: String(ind.name || ''),
+      paneId: ind.paneId ? String(ind.paneId) : undefined,
+      calcParams: Array.isArray(ind.calcParams) ? ind.calcParams : undefined,
+    })).filter((ind) => ind.name);
+
+    setAiToast(null);
+    setIsAnalyzingAi(true);
+    try {
+      const res = await api.analyzeChart({
+        symbol,
+        timeframe,
+        candles,
+        shapes,
+        indicators,
+      });
+      setAiResult({
+        ...res,
+        symbol,
+        timeframe,
+        shapesCount: shapes.length,
+      });
+    } catch (err) {
+      if (err?.status === 403) {
+        onForceVipLock?.();
+      } else {
+        showAiToast(err?.message || 'خطا در تحلیل هوشمند چارت. لطفاً دوباره تلاش کنید.');
+      }
+    } finally {
+      setIsAnalyzingAi(false);
+    }
+  };
+
+  const renderInlineMarkdown = (line) => {
+    const parts = String(line).split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+    return parts.map((part, idx) => {
+      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+        return <strong key={idx} className="text-amber-200 font-bold">{part.slice(2, -2)}</strong>;
+      }
+      if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+        return <code key={idx} dir="ltr" className="px-1 py-0.5 mx-0.5 rounded bg-gray-800 text-emerald-300 font-mono text-[11px]">{part.slice(1, -1)}</code>;
+      }
+      return <React.Fragment key={idx}>{part}</React.Fragment>;
+    });
+  };
+
   // Phase 2: 24px Touch-Friendly Sub-Pane Separator Drag Handler (Portrait & Landscape safe)
   const startSeparatorDrag = (startEvent, sep) => {
     startEvent.stopPropagation();
@@ -1114,6 +1224,21 @@ const SuperchartView = ({
 
           <button
             type="button"
+            onClick={handleAnalyzeWithAi}
+            disabled={isAnalyzingAi}
+            title="تحلیل هوشمند خطوط و ساختار چارت با AI"
+            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[10px] sm:text-xs font-extrabold transition-all ${
+              isAnalyzingAi
+                ? 'bg-violet-950/60 border-violet-500/40 text-violet-300 cursor-wait'
+                : 'bg-gradient-to-r from-violet-600/90 to-indigo-600/90 hover:brightness-110 border-violet-400/40 text-white shadow shadow-violet-500/20'
+            }`}
+          >
+            {isAnalyzingAi ? <Loader2 size={13} className="animate-spin" /> : <Brain size={13} />}
+            <span>{isAnalyzingAi ? 'Analyzing...' : 'AI Analysis'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleToggleLandscape}
             className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-gradient-to-r from-amber-500 to-yellow-400 hover:brightness-110 text-gray-950 text-[10px] sm:text-xs font-extrabold shadow shadow-amber-500/20"
           >
@@ -1258,6 +1383,24 @@ const SuperchartView = ({
               className="absolute top-3 right-3 z-20 px-2.5 py-1 rounded-lg bg-gray-950/90 border border-gray-800 text-[10px] text-amber-300 font-bold"
             >
               {isLoadingMore ? 'در حال بارگذاری کندل‌های قدیمی‌تر...' : 'در حال دریافت کندل‌های زنده...'}
+            </div>
+          )}
+
+          {aiToast && (
+            <div
+              dir="rtl"
+              data-superchart-ui="true"
+              className="absolute bottom-3 left-1/2 -translate-x-1/2 z-40 max-w-xs w-[90%] px-3 py-2 rounded-xl bg-gray-950/95 border border-amber-500/50 text-[11px] text-amber-200 shadow-2xl flex items-center justify-between gap-2 backdrop-blur-md"
+            >
+              <span className="leading-relaxed">{aiToast}</span>
+              <button
+                type="button"
+                onClick={() => setAiToast(null)}
+                className="text-gray-400 hover:text-white shrink-0 px-1"
+                aria-label="بستن اعلان"
+              >
+                ✕
+              </button>
             </div>
           )}
 
@@ -1406,6 +1549,57 @@ const SuperchartView = ({
             );
           })}
         </div>
+      </CenteredModal>
+
+      {/* AI Chart Validator Response Modal */}
+      <CenteredModal
+        isOpen={Boolean(aiResult)}
+        onClose={() => setAiResult(null)}
+        title="🧠 تحلیل هوشمند چارت (AI Validator)"
+        subtitle={
+          aiResult
+            ? `${aiResult.symbol} • ${aiResult.timeframe} • ${aiResult.shapesCount} خط/سطح بررسی‌شده`
+            : ''
+        }
+      >
+        {aiResult && (
+          <div className="space-y-3 text-right">
+            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-gray-950 border border-gray-800 text-[10px]">
+              <span className="text-violet-300 font-bold">
+                {aiResult.isFallback ? '⚡ تحلیل تکنیکال محلی (Fallback)' : '✨ تحلیل هوش مصنوعی زنده'}
+              </span>
+              <span dir="ltr" className="font-mono text-gray-400">
+                {aiResult.model}
+              </span>
+            </div>
+
+            <div className="space-y-2 text-xs text-gray-200 leading-relaxed">
+              {String(aiResult.analysis || '')
+                .split('\n')
+                .map((rawLine, idx) => {
+                  const line = rawLine.trim();
+                  if (!line) return <div key={idx} className="h-1" />;
+                  if (line.startsWith('### ')) {
+                    return (
+                      <h4 key={idx} className="text-xs font-extrabold text-amber-300 pt-1 border-b border-gray-800/80 pb-1">
+                        {line.slice(4)}
+                      </h4>
+                    );
+                  }
+                  if (line.startsWith('- ') || line.startsWith('* ') || /^\d+\.\s/.test(line)) {
+                    const clean = line.replace(/^([-*]|\d+\.)\s+/, '');
+                    return (
+                      <div key={idx} className="flex items-start gap-1.5 pr-1">
+                        <span className="text-violet-400 mt-0.5">•</span>
+                        <p className="flex-1">{renderInlineMarkdown(clean)}</p>
+                      </div>
+                    );
+                  }
+                  return <p key={idx}>{renderInlineMarkdown(line)}</p>;
+                })}
+            </div>
+          </div>
+        )}
       </CenteredModal>
     </div>
   );

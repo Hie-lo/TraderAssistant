@@ -1,17 +1,82 @@
 /**
- * API client communicating with FastAPI backend with Telegram authentication header.
+ * Zero-Trust API client communicating with FastAPI backend.
+ * Stores short-lived JWTs strictly in module RAM (never localStorage/sessionStorage).
  */
+
+let accessToken = null;
+let tokenExpiresAt = 0;
+let tokenRequestPromise = null;
+let forbiddenHandler = null;
 
 const getInitData = () => {
   if (typeof window !== "undefined" && window.Telegram?.WebApp?.initData) {
     return window.Telegram.WebApp.initData;
   }
-  return "DEV_MOCK_USER";
+  return typeof import.meta !== "undefined" && import.meta.env?.DEV ? "DEV_MOCK_USER" : "";
 };
 
-const request = async (endpoint, options = {}) => {
+const clearSessionToken = () => {
+  accessToken = null;
+  tokenExpiresAt = 0;
+};
+
+const ensureAccessToken = async (forceRefresh = false) => {
+  if (!forceRefresh && accessToken && Date.now() < tokenExpiresAt) {
+    return accessToken;
+  }
+  if (tokenRequestPromise && !forceRefresh) {
+    return tokenRequestPromise;
+  }
+
+  tokenRequestPromise = (async () => {
+    const res = await fetch("/api/v1/auth/telegram", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Telegram-Init-Data": getInitData(),
+      },
+    });
+    if (!res.ok) {
+      let detail = `خطای احراز هویت (${res.status})`;
+      try {
+        const errJson = await res.json();
+        detail = errJson.detail || errJson.message || detail;
+      } catch (e) {
+        // Non-JSON response
+      }
+      const err = new Error(detail);
+      err.status = res.status;
+      throw err;
+    }
+    const authData = await res.json();
+    accessToken = authData.accessToken;
+    const ttlMs = Math.max(30, Number(authData.expiresIn || 900) - 30) * 1000;
+    tokenExpiresAt = Date.now() + ttlMs;
+    return accessToken;
+  })();
+
+  try {
+    return await tokenRequestPromise;
+  } finally {
+    tokenRequestPromise = null;
+  }
+};
+
+const extractErrorDetail = async (response) => {
+  let errorDetail = `خطای سرور (${response.status})`;
+  try {
+    const errJson = await response.json();
+    errorDetail = errJson.detail || errJson.message || errorDetail;
+  } catch (e) {
+    // Non-JSON response
+  }
+  return errorDetail;
+};
+
+const request = async (endpoint, options = {}, hasRetriedAuth = false) => {
+  const token = await ensureAccessToken(false);
   const headers = {
-    "X-Telegram-Init-Data": getInitData(),
+    Authorization: `Bearer ${token}`,
     ...options.headers,
   };
 
@@ -25,13 +90,20 @@ const request = async (endpoint, options = {}) => {
     headers,
   });
 
-  if (!response.ok) {
-    let errorDetail = `خطای سرور (${response.status})`;
+  if (response.status === 401 && !hasRetriedAuth) {
+    clearSessionToken();
     try {
-      const errJson = await response.json();
-      errorDetail = errJson.detail || errJson.message || errorDetail;
-    } catch (e) {
-      // Non-JSON response
+      await ensureAccessToken(true);
+      return request(endpoint, options, true);
+    } catch (authErr) {
+      throw authErr;
+    }
+  }
+
+  if (!response.ok) {
+    const errorDetail = await extractErrorDetail(response);
+    if (response.status === 403 && typeof forbiddenHandler === "function") {
+      forbiddenHandler(endpoint, errorDetail);
     }
     const err = new Error(errorDetail);
     err.status = response.status;
@@ -42,7 +114,40 @@ const request = async (endpoint, options = {}) => {
 };
 
 export const api = {
+  setOnForbidden: (handler) => {
+    forbiddenHandler = typeof handler === "function" ? handler : null;
+  },
+
+  getAccessToken: (forceRefresh = false) => ensureAccessToken(forceRefresh),
+
+  clearSessionToken,
+
+  fetchAuthorizedBlobUrl: async (endpoint, hasRetriedAuth = false) => {
+    const token = await ensureAccessToken(false);
+    const response = await fetch(endpoint, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (response.status === 401 && !hasRetriedAuth) {
+      clearSessionToken();
+      await ensureAccessToken(true);
+      return api.fetchAuthorizedBlobUrl(endpoint, true);
+    }
+    if (!response.ok) {
+      const errorDetail = await extractErrorDetail(response);
+      if (response.status === 403 && typeof forbiddenHandler === "function") {
+        forbiddenHandler(endpoint, errorDetail);
+      }
+      const err = new Error(errorDetail);
+      err.status = response.status;
+      throw err;
+    }
+    const blob = await response.blob();
+    return URL.createObjectURL(blob);
+  },
+
   getBootstrap: () => request("/api/v1/bootstrap"),
+
+  getPairs: (signal = null) => request("/api/v1/pairs", signal ? { signal } : {}),
 
   createTrade: (tradeData) =>
     request("/api/v1/trades", {
@@ -89,12 +194,17 @@ export const api = {
     return request(`/api/v1/market/klines?${params.toString()}`, signal ? { signal } : {});
   },
 
+  analyzeChart: (payload) =>
+    request("/api/v1/ai/analyze-chart", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
   getMarketStreamUrl: (symbol, timeframe = "15m") => {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const params = new URLSearchParams({
       symbol,
       timeframe,
-      init_data: getInitData(),
     });
     return `${proto}//${window.location.host}/api/v1/market/stream?${params.toString()}`;
   },

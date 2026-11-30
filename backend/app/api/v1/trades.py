@@ -5,7 +5,15 @@ from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, Body
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
-from app.api.deps import get_db, get_current_user, check_heavy_limit, require_admin
+from app.api.deps import (
+    get_db,
+    get_current_user,
+    check_heavy_limit,
+    check_trade_create_limit,
+    require_admin,
+    require_vip_role,
+    resolve_authoritative_role,
+)
 from app.core.security import AuthenticatedUser
 from app.core.dynamic_config import DynamicConfig
 from app.database.session import AsyncSessionLocal
@@ -64,7 +72,7 @@ async def fetch_and_generate_trade_chart(
 @router.post("", response_model=TradeResponseSchema, status_code=201)
 async def create_new_trade(
     trade_in: TradeCreateSchema,
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(check_trade_create_limit),
     db: AsyncSession = Depends(get_db)
 ):
     """Creates a new trade journal entry after checking Freemium/VIP limits."""
@@ -109,9 +117,7 @@ async def update_trade_dirty_state(
 ):
     """Persists dirty state modifications and auto-edits live Telegram channel post if published."""
     if patch_in.chart_timeframe and patch_in.chart_timeframe != "15m":
-        user_repo = UserRepository(db)
-        db_user = await user_repo.get_by_id(current_user.id)
-        eff_role = "ADMIN" if current_user.role == "ADMIN" else await user_repo.resolve_effective_role(db_user)
+        eff_role = await resolve_authoritative_role(current_user, db)
         if eff_role == "USER":
             raise HTTPException(
                 status_code=403,
@@ -158,34 +164,26 @@ async def publish_trade_to_channel(
         logger.error(f"Publish failed for trade id='{trade_id}': {exc.message}")
         raise
     except Exception as exc:
-        logger.error(f"Unexpected error publishing trade id='{trade_id}': {exc}")
-        raise AppException(f"خطا در انتشار معامله: {exc}", status_code=500)
+        logger.exception(f"Unexpected error publishing trade id='{trade_id}': {exc}")
+        raise AppException("خطا در انتشار معامله در کانال رخ داد.", status_code=500)
 
 
 @router.post("/{trade_id}/regenerate-chart", response_model=TradeResponseSchema)
 async def regenerate_trade_chart(
     trade_id: str,
     payload: dict = Body(...),
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(require_vip_role),
+    _heavy_guard: AuthenticatedUser = Depends(check_heavy_limit),
     db: AsyncSession = Depends(get_db)
 ):
     """VIP/ADMIN-only endpoint to change chart timeframe and regenerate mplfinance snapshot."""
-    user_repo = UserRepository(db)
-    db_user = await user_repo.get_by_id(current_user.id)
-    eff_role = "ADMIN" if current_user.role == "ADMIN" else await user_repo.resolve_effective_role(db_user)
-    if eff_role not in ("VIP", "ADMIN"):
-        raise HTTPException(
-            status_code=403,
-            detail="تغییر تایم‌فریم و بازتولید چارت فقط برای کاربران VIP و ادمین مجاز است."
-        )
-
     timeframe = str(payload.get("timeframe") or "15m").strip()
     if timeframe not in ("5m", "15m", "1H", "4H"):
         raise BusinessValidationError("تایم‌فریم نامعتبر است. مقادیر مجاز: 5m, 15m, 1H, 4H")
 
     repo = TradeRepository(db)
     trade = await repo.get_by_id_and_user(trade_id, current_user.id)
-    if not trade and eff_role == "ADMIN":
+    if not trade and current_user.role == "ADMIN":
         trade = await repo.get_by_id(trade_id)
     if not trade:
         raise NotFoundError("معامله مورد نظر یافت نشد.")

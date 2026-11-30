@@ -1,15 +1,18 @@
 import os
 import shutil
+import uuid
 import asyncio
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from aiogram.exceptions import TelegramConflictError
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy import text
 
 from app.core.config import settings
+from app.core.exceptions import AppException
 from app.core.logger import logger, TelegramLogNotifier
 from app.core.dynamic_config import DynamicConfig
 from app.core.access_control import AccessControl
@@ -168,27 +171,81 @@ async def lifespan(app: FastAPI):
     logger.info("Shutdown completed cleanly.")
 
 
+_is_dev = settings.ENV_MODE.lower() == "development"
+
+
+def _resolve_cors_origins() -> list[str]:
+    if settings.CORS_ORIGINS:
+        return [o for o in settings.CORS_ORIGINS if o != "*"]
+    origins = ["https://web.telegram.org"]
+    if settings.MINI_APP_URL:
+        origins.append(settings.MINI_APP_URL.rstrip("/"))
+    if _is_dev:
+        origins.extend(["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:3000"])
+    return list(dict.fromkeys(o for o in origins if o))
+
+
 app = FastAPI(
     title="Trading Assistant & Risk Mini-App API",
     version="1.0.0",
     description="High-performance backend for Telegram Risk Calculator & Journal Mini-App",
-    lifespan=lifespan
+    lifespan=lifespan,
+    docs_url="/docs" if _is_dev else None,
+    redoc_url="/redoc" if _is_dev else None,
+    openapi_url="/openapi.json" if _is_dev else None,
 )
+
+
+@app.exception_handler(AppException)
+async def app_exception_handler(request: Request, exc: AppException):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"success": False, "detail": exc.message, "details": exc.details},
+    )
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    trace_id = uuid.uuid4().hex[:8]
+    logger.exception(f"Unhandled FastAPI exception [#{trace_id}] on {request.method} {request.url.path}: {exc}")
+    asyncio.create_task(
+        TelegramLogNotifier.notify_admin_channel(
+            trace_id=trace_id,
+            section=f"API / {request.method} {request.url.path}",
+            exc=exc,
+            user_info=f"IP: {request.client.host if request.client else 'Unknown'}",
+            extra_info=f"Query: {request.url.query}",
+        )
+    )
+    return JSONResponse(
+        status_code=500,
+        content={"success": False, "detail": f"Internal Server Error (Ref #{trace_id})"},
+    )
+
 
 # Global Error Handler Middleware
 app.add_middleware(GlobalErrorCatcherMiddleware)
 
-# CORS Middleware (permitting all origin headers for Telegram WebApp)
+# CORS Middleware (explicit allowlist; avoid wildcard '*' with credentials)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_resolve_cors_origins(),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Telegram-Init-Data"],
 )
 
-# Mount static files directory for candlestick charts & uploaded images
-app.mount("/static", StaticFiles(directory=settings.STORAGE_DIR), name="static")
+# Mount only non-sensitive chart image directories (receipts require require_admin via /api/v1/admin/payments/{id}/receipt)
+app.mount(
+    "/static/charts_auto",
+    StaticFiles(directory=os.path.join(settings.STORAGE_DIR, "charts_auto")),
+    name="static_charts_auto",
+)
+app.mount(
+    "/static/charts_custom",
+    StaticFiles(directory=os.path.join(settings.STORAGE_DIR, "charts_custom")),
+    name="static_charts_custom",
+)
 
 # Mount API v1 router + /api route aliases for direct /api/admin/* and /api/trades/* access
 app.include_router(api_v1_router)
