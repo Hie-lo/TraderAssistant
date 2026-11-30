@@ -245,13 +245,16 @@ async def test_ssti_sandbox_rate_limits_and_receipt_protection():
 
 @pytest.mark.asyncio
 async def test_ai_chart_validator_vip_gating_ratelimit_and_failsafe(monkeypatch):
-    """Verify DB-backed AI quota (5/day USER), VIP tokens (402/buy +50), daily reset, and fail-safe refund."""
+    """Verify DB-backed AI quota (5/day USER), VIP bundled tokens (+50), real token pack checkout, and verbose fail-safe refund."""
+    import io
     from datetime import timedelta
+    from PIL import Image
     import httpx
     from httpx import AsyncClient, ASGITransport
     from app.main import app
     from app.api.deps import get_current_user
     from app.database.session import AsyncSessionLocal
+    from app.models.payment import Payment, PAYMENT_TYPE_AI_TOKENS, PAYMENT_TYPE_VIP
     from app.models.user import User
     from app.repositories.user_repo import UserRepository
     from sqlalchemy import delete
@@ -262,8 +265,14 @@ async def test_ai_chart_validator_vip_gating_ratelimit_and_failsafe(monkeypatch)
         await UserRepository(session).get_or_create(telegram_id=uid_free, first_name="FreeAI", role="USER")
         await UserRepository(session).get_or_create(telegram_id=uid_vip, first_name="VipAI", role="VIP")
 
+    # Create valid in-memory PNG receipt for payment tests
+    img_buf = io.BytesIO()
+    Image.new("RGB", (40, 40), color=(30, 144, 255)).save(img_buf, format="PNG")
+    receipt_bytes = img_buf.getvalue()
+
     RateLimiter._action_requests.clear()
     RateLimiter._general_requests.clear()
+    RateLimiter._heavy_requests.clear()
 
     valid_payload = {
         "symbol": "BTCUSDT",
@@ -287,7 +296,12 @@ async def test_ai_chart_validator_vip_gating_ratelimit_and_failsafe(monkeypatch)
 
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            # 1. Free USER: allowed up to 5/day, then 403 Quota Exceeded
+            # 1. Fake /api/v1/ai/buy-tokens endpoint must not exist
+            app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(id=uid_vip, first_name="VipAI", role="VIP")
+            r_fake = await ac.post("/api/v1/ai/buy-tokens", json={"packageId": "pack_50"})
+            assert r_fake.status_code in (404, 405)
+
+            # 2. Free USER: allowed up to 5/day, then 403 Quota Exceeded
             app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(id=uid_free, first_name="FreeAI", role="USER")
             monkeypatch.setattr(settings, "LLM_API_KEY", "")
 
@@ -303,7 +317,7 @@ async def test_ai_chart_validator_vip_gating_ratelimit_and_failsafe(monkeypatch)
             r_quota_exceeded = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
             assert r_quota_exceeded.status_code == 403
 
-            # 2. Simulate yesterday's reset date -> auto-resets ai_free_uses_today back to 0
+            # 3. Yesterday reset date -> auto-resets ai_free_uses_today back to 0
             async with AsyncSessionLocal() as session:
                 u = await UserRepository(session).get_by_id(uid_free)
                 u.ai_last_reset_date = u.ai_last_reset_date - timedelta(days=1)
@@ -314,7 +328,7 @@ async def test_ai_chart_validator_vip_gating_ratelimit_and_failsafe(monkeypatch)
             assert r_bal.json()["aiFreeUsesToday"] == 0
             assert r_bal.json()["aiFreeRemainingToday"] == 5
 
-            # 3. Free USER LLM timeout refunds ai_free_uses_today back to 0
+            # 4. Free USER LLM timeout -> logs verbose error and refunds ai_free_uses_today back to 0
             monkeypatch.setattr(settings, "LLM_API_KEY", "sk-secret-do-not-leak-value")
             monkeypatch.setattr(settings, "LLM_PROVIDER", "openai")
             orig_async_post = httpx.AsyncClient.post
@@ -328,31 +342,60 @@ async def test_ai_chart_validator_vip_gating_ratelimit_and_failsafe(monkeypatch)
             r_free_timeout = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
             assert r_free_timeout.status_code == 503
             assert "sk-secret-do-not-leak-value" not in r_free_timeout.text
+            assert (await ac.get("/api/v1/ai/balance")).json()["aiFreeUsesToday"] == 0
 
-            r_bal_after_refund = await ac.get("/api/v1/ai/balance")
-            assert r_bal_after_refund.json()["aiFreeUsesToday"] == 0
+            # Free USER cannot purchase standalone AI token packs
+            r_free_pack = await ac.post(
+                "/api/v1/payments",
+                data={"payment_type": PAYMENT_TYPE_AI_TOKENS, "token_pack_id": "100"},
+                files={"file": ("receipt.png", receipt_bytes, "image/png")},
+            )
+            assert r_free_pack.status_code == 403
 
-            # Free USER cannot call VIP-only buy-tokens
-            r_free_buy = await ac.post("/api/v1/ai/buy-tokens", json={"packageId": "pack_50"})
-            assert r_free_buy.status_code == 403
-
-            # 4. VIP with 0 tokens -> 402 Payment Required, then buy-tokens credits +50
+            # 5. VIP with 0 tokens -> 402 Payment Required; VIP 1-Month receipt approval bundles +50 AI tokens
             app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(id=uid_vip, first_name="VipAI", role="VIP")
             r_no_tokens = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
             assert r_no_tokens.status_code == 402
 
-            r_buy = await ac.post("/api/v1/ai/buy-tokens", json={"packageId": "pack_50"})
-            assert r_buy.status_code == 200
-            assert r_buy.json()["addedTokens"] == 50
-            assert r_buy.json()["aiTokens"] == 50
+            r_vip_sub = await ac.post(
+                "/api/v1/payments",
+                data={"payment_type": PAYMENT_TYPE_VIP, "plan_duration": "1"},
+                files={"file": ("vip_receipt.png", receipt_bytes, "image/png")},
+            )
+            assert r_vip_sub.status_code == 201
+            vip_pay_id = r_vip_sub.json()["payment"]["id"]
+            assert r_vip_sub.json()["payment"]["tokenAmount"] == 50
 
-            # 5. VIP LLM timeout refunds deducted token back to 50
+            # Standalone AI Token Pack (100 tokens) receipt
+            r_pack_sub = await ac.post(
+                "/api/v1/payments",
+                data={"payment_type": PAYMENT_TYPE_AI_TOKENS, "token_pack_id": "100"},
+                files={"file": ("tokens_receipt.png", receipt_bytes, "image/png")},
+            )
+            assert r_pack_sub.status_code == 201
+            pack_pay_id = r_pack_sub.json()["payment"]["id"]
+            assert r_pack_sub.json()["payment"]["paymentType"] == PAYMENT_TYPE_AI_TOKENS
+            assert r_pack_sub.json()["payment"]["tokenAmount"] == 100
+
+            # Admin approves both -> +50 (VIP bundle) + +100 (Token Pack) = 150 AI tokens
+            app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(id=111111111, first_name="Admin", role="ADMIN")
+            r_app_vip = await ac.post(f"/api/v1/admin/payments/{vip_pay_id}/approve")
+            assert r_app_vip.status_code == 200
+            assert r_app_vip.json()["creditedAiTokens"] == 50
+            assert r_app_vip.json()["aiTokens"] == 50
+
+            r_app_pack = await ac.post(f"/api/v1/admin/payments/{pack_pay_id}/approve")
+            assert r_app_pack.status_code == 200
+            assert r_app_pack.json()["paymentType"] == PAYMENT_TYPE_AI_TOKENS
+            assert r_app_pack.json()["creditedAiTokens"] == 100
+            assert r_app_pack.json()["aiTokens"] == 150
+
+            # 6. VIP LLM timeout refunds token (150 -> 149 -> 150), success keeps 149
+            app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(id=uid_vip, first_name="VipAI", role="VIP")
             r_vip_timeout = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
             assert r_vip_timeout.status_code == 503
-            r_vip_bal_refund = await ac.get("/api/v1/ai/balance")
-            assert r_vip_bal_refund.json()["aiTokens"] == 50
+            assert (await ac.get("/api/v1/ai/balance")).json()["aiTokens"] == 150
 
-            # 6. VIP live LLM success deducts exactly 1 token (50 -> 49)
             class FakeResp:
                 def raise_for_status(self):
                     return None
@@ -369,10 +412,12 @@ async def test_ai_chart_validator_vip_gating_ratelimit_and_failsafe(monkeypatch)
             r_ok = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
             assert r_ok.status_code == 200
             assert r_ok.json()["isFallback"] is False
-            assert r_ok.json()["aiTokens"] == 49
+            assert r_ok.json()["aiTokens"] == 149
     finally:
         app.dependency_overrides.pop(get_current_user, None)
         RateLimiter._action_requests.clear()
+        RateLimiter._heavy_requests.clear()
         async with AsyncSessionLocal() as session:
+            await session.execute(delete(Payment).where(Payment.user_id.in_([uid_free, uid_vip])))
             await session.execute(delete(User).where(User.id.in_([uid_free, uid_vip])))
             await session.commit()

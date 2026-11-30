@@ -186,8 +186,17 @@ class AIService:
                 "model": model,
                 "is_fallback": False,
             }
-        except (httpx.TimeoutException, httpx.HTTPStatusError, httpx.RequestError, ValueError, KeyError, IndexError) as exc:
-            logger.error(f"AI chart analysis provider error ({provider}/{model}): {type(exc).__name__}")
+        except httpx.HTTPStatusError as e:
+            logger.error(
+                f"LLM API Call Failed (HTTP {e.response.status_code}, {provider}/{model}): {str(e)}",
+                exc_info=True,
+            )
+            raise AppException(
+                "سرویس هوش مصنوعی موقتاً در دسترس نیست یا با خطای ارائه‌دهنده مواجه شد.",
+                status_code=503,
+            )
+        except Exception as e:
+            logger.error(f"LLM API Call Failed ({provider}/{model}): {str(e)}", exc_info=True)
             raise AppException(
                 "سرویس هوش مصنوعی موقتاً در دسترس نیست یا با وقفه زمانی مواجه شد. لطفاً لحظاتی دیگر تلاش کنید.",
                 status_code=503,

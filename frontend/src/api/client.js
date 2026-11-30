@@ -202,12 +202,6 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  buyAiTokens: (packageId = "pack_50") =>
-    request("/api/v1/ai/buy-tokens", {
-      method: "POST",
-      body: JSON.stringify({ packageId }),
-    }),
-
   getMarketStreamUrl: (symbol, timeframe = "15m") => {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const params = new URLSearchParams({
@@ -217,9 +211,15 @@ export const api = {
     return `${proto}//${window.location.host}/api/v1/market/stream?${params.toString()}`;
   },
 
-  submitVipPayment: (planDuration, file) => {
+  submitVipPayment: (planDuration, file, paymentType = "VIP_SUBSCRIPTION", tokenPackId = null) => {
     const formData = new FormData();
-    formData.append("plan_duration", String(planDuration));
+    formData.append("payment_type", paymentType);
+    if (planDuration !== null && planDuration !== undefined) {
+      formData.append("plan_duration", String(planDuration));
+    }
+    if (tokenPackId !== null && tokenPackId !== undefined) {
+      formData.append("token_pack_id", String(tokenPackId));
+    }
     formData.append("file", file);
     return request("/api/v1/payments", {
       method: "POST",

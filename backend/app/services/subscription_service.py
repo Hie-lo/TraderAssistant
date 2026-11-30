@@ -6,7 +6,7 @@ from app.core.dynamic_config import DynamicConfig
 from app.core.exceptions import BusinessValidationError, NotFoundError
 from app.core.logger import logger
 from app.core.security import TokenRevocationStore
-from app.models.payment import Payment
+from app.models.payment import Payment, PAYMENT_TYPE_VIP, PAYMENT_TYPE_AI_TOKENS
 from app.models.user import User
 from app.repositories.payment_repo import PaymentRepository
 from app.repositories.system_repo import SystemRepository
@@ -15,17 +15,27 @@ from app.services.chart_service import ChartService
 
 
 class SubscriptionService:
-    """Handles VIP subscription plans, payment receipt submission, admin approvals, and manual VIP edits."""
+    """Handles VIP subscriptions, bundled/standalone AI tokens, receipt submissions, and approvals."""
 
     VALID_PLANS = (1, 3, 6)
+    DEFAULT_BUNDLED_TOKENS = {"1": 50, "3": 200, "6": 500}
+    DEFAULT_TOKEN_PACKS = {
+        "50": {"id": "50", "tokens": 50, "price": 120000, "label": "بسته ۵۰ توکن AI"},
+        "100": {"id": "100", "tokens": 100, "price": 210000, "label": "بسته ۱۰۰ توکن AI"},
+        "250": {"id": "250", "tokens": 250, "price": 450000, "label": "بسته ۲۵۰ توکن AI"},
+    }
 
-    @staticmethod
-    def get_vip_public_config() -> Dict[str, Any]:
+    @classmethod
+    def get_vip_public_config(cls) -> Dict[str, Any]:
         prices = DynamicConfig.get("vip_prices", {"1": 290000, "3": 750000, "6": 1350000})
+        bundled = DynamicConfig.get("vip_bundled_ai_tokens", cls.DEFAULT_BUNDLED_TOKENS)
+        packs = DynamicConfig.get("ai_token_packs", cls.DEFAULT_TOKEN_PACKS)
         return {
             "adminCardNumber": str(DynamicConfig.get("admin_card_number", "6037-9911-0000-0000")),
             "adminCardName": str(DynamicConfig.get("admin_card_name", "مدیر سیستم")),
             "vipPrices": prices,
+            "vipBundledAiTokens": bundled,
+            "aiTokenPacks": packs,
         }
 
     @classmethod
@@ -35,7 +45,9 @@ class SubscriptionService:
             "userId": p.user_id,
             "username": user.username if user else None,
             "firstName": user.first_name if user else f"User {p.user_id}",
+            "paymentType": getattr(p, "payment_type", PAYMENT_TYPE_VIP) or PAYMENT_TYPE_VIP,
             "planDuration": p.plan_duration,
+            "tokenAmount": int(getattr(p, "token_amount", 0) or 0),
             "receiptImageUrl": p.receipt_image_url,
             "status": p.status,
             "createdAt": p.created_at.strftime("%Y-%m-%d %H:%M") if p.created_at else "",
@@ -46,23 +58,50 @@ class SubscriptionService:
         cls,
         session: AsyncSession,
         user_id: int,
-        plan_duration: int,
+        plan_duration: Optional[int],
         file_bytes: bytes,
+        payment_type: str = PAYMENT_TYPE_VIP,
+        token_pack_id: Optional[str] = None,
     ) -> Payment:
-        if plan_duration not in cls.VALID_PLANS:
-            raise BusinessValidationError("مدت اشتراک انتخابی معتبر نیست (فقط ۱، ۳ یا ۶ ماهه).")
         if not file_bytes:
             raise BusinessValidationError("تصویر فیش واریزی ارسال نشده است.")
+
+        norm_type = (payment_type or PAYMENT_TYPE_VIP).strip().upper()
+        if norm_type == PAYMENT_TYPE_AI_TOKENS:
+            packs = DynamicConfig.get("ai_token_packs", cls.DEFAULT_TOKEN_PACKS)
+            pack_key = str(token_pack_id or "").strip()
+            pack = packs.get(pack_key) if isinstance(packs, dict) else None
+            if not pack or int(pack.get("tokens", 0)) <= 0:
+                raise BusinessValidationError("بسته توکن انتخابی معتبر نیست.")
+            stored_duration = 0
+            token_amount = int(pack["tokens"])
+        elif norm_type == PAYMENT_TYPE_VIP:
+            dur = int(plan_duration or 0)
+            if dur not in cls.VALID_PLANS:
+                raise BusinessValidationError("مدت اشتراک انتخابی معتبر نیست (فقط ۱، ۳ یا ۶ ماهه).")
+            bundled_map = DynamicConfig.get("vip_bundled_ai_tokens", cls.DEFAULT_BUNDLED_TOKENS)
+            token_amount = int(
+                (bundled_map.get(str(dur)) or bundled_map.get(dur) or 0)
+                if isinstance(bundled_map, dict)
+                else 0
+            )
+            stored_duration = dur
+        else:
+            raise BusinessValidationError("نوع پرداخت نامعتبر است.")
 
         receipt_url = await ChartService.process_receipt_upload(file_bytes)
         payment = Payment(
             user_id=user_id,
-            plan_duration=plan_duration,
+            payment_type=norm_type,
+            plan_duration=stored_duration,
+            token_amount=token_amount,
             receipt_image_url=receipt_url,
             status="PENDING",
         )
         saved = await PaymentRepository(session).create(payment)
-        logger.info(f"User {user_id} submitted VIP payment #{saved.id} ({plan_duration}m)")
+        logger.info(
+            f"User {user_id} submitted payment #{saved.id} (type={norm_type}, duration={stored_duration}m, tokens={token_amount})"
+        )
         return saved
 
     @classmethod
@@ -82,22 +121,39 @@ class SubscriptionService:
         if payment.status != "PENDING":
             raise BusinessValidationError(f"این فیش قبلاً بررسی شده است (وضعیت: {payment.status}).")
 
-        user = await user_repo.get_by_id(payment.user_id)
+        user = await user_repo.get_by_id_for_update(payment.user_id)
         if not user:
             raise NotFoundError("کاربر صاحب فیش یافت نشد.")
 
+        pay_type = getattr(payment, "payment_type", PAYMENT_TYPE_VIP) or PAYMENT_TYPE_VIP
+        credited_tokens = 0
         now = datetime.now(timezone.utc)
-        current_end = user.subscription_end_date
-        if current_end and current_end.tzinfo is None:
-            current_end = current_end.replace(tzinfo=timezone.utc)
 
-        base_dt = current_end if (current_end and current_end > now) else now
-        new_end = base_dt + timedelta(days=30 * payment.plan_duration)
-        new_role = "ADMIN" if user.role == "ADMIN" else "VIP"
+        if pay_type == PAYMENT_TYPE_AI_TOKENS:
+            credited_tokens = max(0, int(getattr(payment, "token_amount", 0) or 0))
+            if credited_tokens <= 0:
+                raise BusinessValidationError("مقدار توکن بسته نامعتبر است.")
+            user.ai_tokens = int(user.ai_tokens or 0) + credited_tokens
+        else:
+            current_end = user.subscription_end_date
+            if current_end and current_end.tzinfo is None:
+                current_end = current_end.replace(tzinfo=timezone.utc)
+
+            base_dt = current_end if (current_end and current_end > now) else now
+            new_end = base_dt + timedelta(days=30 * payment.plan_duration)
+            user.role = "ADMIN" if user.role == "ADMIN" else "VIP"
+            user.subscription_end_date = new_end
+
+            bundled_map = DynamicConfig.get("vip_bundled_ai_tokens", cls.DEFAULT_BUNDLED_TOKENS)
+            default_bundled = (
+                (bundled_map.get(str(payment.plan_duration)) or bundled_map.get(payment.plan_duration) or 0)
+                if isinstance(bundled_map, dict)
+                else 0
+            )
+            credited_tokens = max(0, int(getattr(payment, "token_amount", 0) or default_bundled))
+            user.ai_tokens = int(user.ai_tokens or 0) + credited_tokens
 
         payment.status = "APPROVED"
-        user.role = new_role
-        user.subscription_end_date = new_end
         await session.commit()
         await session.refresh(payment)
         await session.refresh(user)
@@ -108,12 +164,24 @@ class SubscriptionService:
             target_id=str(payment.id),
             details={
                 "user_id": user.id,
+                "payment_type": pay_type,
                 "plan_duration": payment.plan_duration,
-                "new_end_date": new_end.isoformat(),
+                "credited_ai_tokens": credited_tokens,
+                "ai_tokens_balance": user.ai_tokens,
+                "new_end_date": user.subscription_end_date.isoformat() if user.subscription_end_date else None,
             },
         )
-        logger.info(f"Admin {admin_id} approved payment #{payment.id} for user {user.id} until {new_end.isoformat()}")
-        return {"payment": cls.serialize_payment(payment, user), "subscriptionEndDate": new_end.isoformat(), "userRole": user.role}
+        logger.info(
+            f"Admin {admin_id} approved payment #{payment.id} ({pay_type}) for user {user.id}: +{credited_tokens} tokens -> balance={user.ai_tokens}"
+        )
+        return {
+            "payment": cls.serialize_payment(payment, user),
+            "paymentType": pay_type,
+            "creditedAiTokens": credited_tokens,
+            "aiTokens": int(user.ai_tokens or 0),
+            "subscriptionEndDate": user.subscription_end_date.isoformat() if user.subscription_end_date else None,
+            "userRole": user.role,
+        }
 
     @classmethod
     async def reject_payment(

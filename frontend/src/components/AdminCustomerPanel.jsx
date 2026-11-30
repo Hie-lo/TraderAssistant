@@ -109,8 +109,13 @@ export default function AdminCustomerPanel({
     setAdminToast(null);
     try {
       if (approve) {
-        await api.approveAdminPayment(paymentId);
-        setAdminToast({ type: 'success', msg: `فیش #${paymentId} تأیید و اشتراک VIP کاربر فعال شد.` });
+        const res = await api.approveAdminPayment(paymentId);
+        const tokenNote = res?.creditedAiTokens ? ` (+${res.creditedAiTokens} توکن AI)` : '';
+        const msg =
+          res?.paymentType === 'PAYMENT_TYPE_AI_TOKENS'
+            ? `فیش #${paymentId} تأیید و ${res.creditedAiTokens || 0} توکن AI به حساب کاربر اضافه شد.`
+            : `فیش #${paymentId} تأیید و اشتراک VIP کاربر فعال شد${tokenNote}.`;
+        setAdminToast({ type: 'success', msg });
       } else {
         await api.rejectAdminPayment(paymentId);
         setAdminToast({ type: 'success', msg: `فیش #${paymentId} رد شد.` });
@@ -273,8 +278,14 @@ export default function AdminCustomerPanel({
                       <div className="text-xs font-bold text-white flex items-center gap-1.5">
                         <span>{p.firstName}</span>
                         {p.username && <span className="text-[10px] text-gray-400 font-mono">@{p.username}</span>}
-                        <span className="text-[10px] bg-amber-500/15 text-amber-300 px-1.5 py-0.5 rounded">
-                          پلن {p.planDuration} ماهه
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
+                          p.paymentType === 'PAYMENT_TYPE_AI_TOKENS'
+                            ? 'bg-violet-500/15 text-violet-300'
+                            : 'bg-amber-500/15 text-amber-300'
+                        }`}>
+                          {p.paymentType === 'PAYMENT_TYPE_AI_TOKENS'
+                            ? `🪙 بسته ${p.tokenAmount} توکن AI`
+                            : `👑 پلن ${p.planDuration} ماهه${p.tokenAmount ? ` + ${p.tokenAmount} توکن` : ''}`}
                         </span>
                       </div>
                       <span className="text-[10px] text-gray-500 font-mono block mt-0.5">

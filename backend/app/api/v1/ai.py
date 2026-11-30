@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user, get_db, require_vip_role, resolve_authoritative_role
+from app.api.deps import get_current_user, get_db, resolve_authoritative_role
 from app.core.logger import logger
 from app.core.security import AuthenticatedUser
 from app.repositories.user_repo import UserRepository
@@ -14,9 +14,6 @@ from app.services.ai_service import AIService
 router = APIRouter(prefix="/ai", tags=["AI Chart Validator"])
 
 FREE_DAILY_AI_LIMIT = 5
-TOKEN_PACKAGES: Dict[str, Dict[str, Any]] = {
-    "pack_50": {"tokens": 50, "priceUsd": 5, "label": "50 Tokens ($5)"},
-}
 
 
 class CandleInputSchema(BaseModel):
@@ -70,18 +67,6 @@ class AiBalanceResponseSchema(CamelModel):
     ai_free_uses_today: int
     ai_free_remaining_today: int
     ai_tokens: int
-
-
-class BuyAiTokensRequestSchema(CamelModel):
-    package_id: str = Field(default="pack_50", max_length=32)
-
-
-class BuyAiTokensResponseSchema(CamelModel):
-    success: bool
-    package_id: str
-    added_tokens: int
-    ai_tokens: int
-    message: str
 
 
 def _normalize_date(raw_date: Any) -> Optional[date]:
@@ -184,7 +169,8 @@ async def analyze_superchart_with_ai(
         )
         if not result or not str(result.get("analysis") or "").strip():
             raise ValueError("Empty analysis payload")
-    except Exception:
+    except Exception as e:
+        logger.error(f"LLM API Call Failed: {str(e)}", exc_info=True)
         try:
             refund_user = await repo.get_by_id_for_update(current_user.id)
             if refund_user is not None:
@@ -203,31 +189,4 @@ async def analyze_superchart_with_ai(
         ai_free_uses_today=used_today,
         ai_free_remaining_today=max(0, FREE_DAILY_AI_LIMIT - used_today),
         ai_tokens=int(db_user.ai_tokens or 0),
-    )
-
-
-@router.post("/buy-tokens", response_model=BuyAiTokensResponseSchema)
-async def buy_ai_tokens(
-    payload: BuyAiTokensRequestSchema = BuyAiTokensRequestSchema(),
-    vip_user: AuthenticatedUser = Depends(require_vip_role),
-    db: AsyncSession = Depends(get_db),
-):
-    """VIP-only endpoint crediting AI token packages (simulated checkout granting +50 tokens)."""
-    package = TOKEN_PACKAGES.get(payload.package_id)
-    if not package:
-        raise HTTPException(status_code=400, detail="بسته توکن انتخابی نامعتبر است.")
-
-    _, db_user = await _ensure_and_lock_user(db, vip_user)
-    added = int(package["tokens"])
-    db_user.ai_tokens = int(db_user.ai_tokens or 0) + added
-    await db.commit()
-    await db.refresh(db_user)
-
-    logger.info(f"VIP user {vip_user.id} purchased package {payload.package_id} (+{added} tokens -> balance={db_user.ai_tokens})")
-    return BuyAiTokensResponseSchema(
-        success=True,
-        package_id=payload.package_id,
-        added_tokens=added,
-        ai_tokens=int(db_user.ai_tokens),
-        message=f"{added} توکن تحلیل هوش مصنوعی با موفقیت به حساب شما اضافه شد.",
     )

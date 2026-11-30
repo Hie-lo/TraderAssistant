@@ -228,6 +228,7 @@ const SuperchartView = ({
   initialAiTokens = 0,
   onAiBalanceChange,
   onOpenVipModal,
+  onOpenTokenCheckout,
   onForceVipLock,
 }) => {
   const wrapperRef = useRef(null);
@@ -270,8 +271,6 @@ const SuperchartView = ({
   const [aiToast, setAiToast] = useState(null);
   const [aiFreeUsesToday, setAiFreeUsesToday] = useState(initialAiFreeUsesToday);
   const [aiTokens, setAiTokens] = useState(initialAiTokens);
-  const [isBuyTokensModalOpen, setIsBuyTokensModalOpen] = useState(false);
-  const [isBuyingTokens, setIsBuyingTokens] = useState(false);
   const aiToastTimerRef = useRef(null);
 
   const symbolRef = useRef(symbol);
@@ -1009,27 +1008,10 @@ const SuperchartView = ({
   const needsBuyTokens = !isFreeRole && aiTokens <= 0;
 
   const handleBuyTokens = () => {
-    setIsBuyTokensModalOpen(true);
-  };
-
-  const handleConfirmBuyTokens = async () => {
-    if (isBuyingTokens) return;
-    setIsBuyingTokens(true);
-    try {
-      const res = await api.buyAiTokens('pack_50');
-      const nextTokens = Number(res.aiTokens ?? aiTokens + 50);
-      setAiTokens(nextTokens);
-      onAiBalanceChange?.(aiFreeUsesToday, nextTokens);
-      setIsBuyTokensModalOpen(false);
-      showAiToast(res.message || '۵۰ توکن هوش مصنوعی با موفقیت به حساب شما اضافه شد.');
-    } catch (err) {
-      if (err?.status === 403) {
-        onForceVipLock?.();
-      } else {
-        showAiToast(err?.message || 'خطا در خرید بسته توکن هوش مصنوعی');
-      }
-    } finally {
-      setIsBuyingTokens(false);
+    if (onOpenTokenCheckout) {
+      onOpenTokenCheckout();
+    } else {
+      onOpenVipModal?.();
     }
   };
 
@@ -1695,36 +1677,6 @@ const SuperchartView = ({
             </div>
           </div>
         )}
-      </CenteredModal>
-
-      {/* VIP AI Token Purchase Package Modal */}
-      <CenteredModal
-        isOpen={isBuyTokensModalOpen}
-        onClose={() => setIsBuyTokensModalOpen(false)}
-        title="🪙 خرید توکن تحلیل هوش مصنوعی"
-        subtitle={aiBalanceText}
-      >
-        <div className="space-y-3 text-right">
-          <div className="p-3.5 rounded-2xl border border-amber-500/40 bg-gradient-to-b from-amber-500/15 to-gray-950 space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-extrabold text-amber-300">بسته پیشنهادی VIP</span>
-              <span dir="ltr" className="text-xs font-mono font-extrabold text-emerald-400">$5</span>
-            </div>
-            <p className="text-sm font-bold text-white">Buy 50 Tokens for $5</p>
-            <p className="text-[11px] text-gray-400">
-              هر تحلیل هوشمند ۱ توکن مصرف می‌کند و در صورت بروز خطا از سمت هوش مصنوعی، توکن شما خودکار بازگردانده می‌شود.
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={handleConfirmBuyTokens}
-            disabled={isBuyingTokens}
-            className="w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-400 hover:brightness-110 disabled:opacity-60 text-gray-950 text-xs font-extrabold shadow-lg shadow-amber-500/20"
-          >
-            {isBuyingTokens ? 'در حال فعال‌سازی بسته...' : 'Buy 50 Tokens for $5 (افزایش فوری +50 توکن)'}
-          </button>
-        </div>
       </CenteredModal>
     </div>
   );

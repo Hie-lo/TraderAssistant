@@ -46,6 +46,8 @@ async def ensure_schema_columns(conn: AsyncConnection) -> None:
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS ai_free_uses_today INTEGER NOT NULL DEFAULT 0"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS ai_last_reset_date DATE NOT NULL DEFAULT CURRENT_DATE"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS ai_tokens INTEGER NOT NULL DEFAULT 0"))
+        await conn.execute(text("ALTER TABLE payments ADD COLUMN IF NOT EXISTS payment_type VARCHAR(32) NOT NULL DEFAULT 'VIP_SUBSCRIPTION'"))
+        await conn.execute(text("ALTER TABLE payments ADD COLUMN IF NOT EXISTS token_amount INTEGER NOT NULL DEFAULT 0"))
     else:
         trade_cols = (await conn.execute(text("PRAGMA table_info(trades)"))).fetchall()
         if trade_cols and not any(c[1] == "telegram_message_id" for c in trade_cols):
@@ -62,3 +64,10 @@ async def ensure_schema_columns(conn: AsyncConnection) -> None:
                 await conn.execute(text("UPDATE users SET ai_last_reset_date = CURRENT_DATE WHERE ai_last_reset_date IS NULL"))
             if "ai_tokens" not in col_names:
                 await conn.execute(text("ALTER TABLE users ADD COLUMN ai_tokens INTEGER NOT NULL DEFAULT 0"))
+        pay_cols = (await conn.execute(text("PRAGMA table_info(payments)"))).fetchall()
+        pay_names = {c[1] for c in pay_cols}
+        if pay_cols:
+            if "payment_type" not in pay_names:
+                await conn.execute(text("ALTER TABLE payments ADD COLUMN payment_type VARCHAR(32) NOT NULL DEFAULT 'VIP_SUBSCRIPTION'"))
+            if "token_amount" not in pay_names:
+                await conn.execute(text("ALTER TABLE payments ADD COLUMN token_amount INTEGER NOT NULL DEFAULT 0"))

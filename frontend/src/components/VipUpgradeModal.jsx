@@ -16,11 +16,20 @@ const formatDateShort = (isoStr) => {
   }
 };
 
+const DEFAULT_BUNDLED_TOKENS = { '1': 50, '3': 200, '6': 500 };
+const DEFAULT_TOKEN_PACKS = {
+  '50': { id: '50', tokens: 50, price: 120000, label: 'بسته ۵۰ توکن AI' },
+  '100': { id: '100', tokens: 100, price: 210000, label: 'بسته ۱۰۰ توکن AI' },
+  '250': { id: '250', tokens: 250, price: 450000, label: 'بسته ۲۵۰ توکن AI' },
+};
+
 export default function VipUpgradeModal({
   isOpen,
   onClose,
   userRole,
   subscriptionEndDate,
+  aiTokens = 0,
+  initialMode = 'vip',
   initialVipConfig,
   onVipUpdated,
 }) {
@@ -28,9 +37,13 @@ export default function VipUpgradeModal({
     adminCardNumber: '6037-9911-0000-0000',
     adminCardName: 'مدیر سیستم',
     vipPrices: { '1': 290000, '3': 750000, '6': 1350000 },
+    vipBundledAiTokens: DEFAULT_BUNDLED_TOKENS,
+    aiTokenPacks: DEFAULT_TOKEN_PACKS,
   });
+  const [checkoutMode, setCheckoutMode] = useState(initialMode === 'tokens' ? 'tokens' : 'vip');
   const [payments, setPayments] = useState([]);
   const [selectedPlan, setSelectedPlan] = useState(1);
+  const [selectedTokenPack, setSelectedTokenPack] = useState('100');
   const [receiptFile, setReceiptFile] = useState(null);
   const [receiptPreview, setReceiptPreview] = useState(null);
   const [copiedCard, setCopiedCard] = useState(false);
@@ -40,6 +53,7 @@ export default function VipUpgradeModal({
 
   useEffect(() => {
     if (!isOpen) return;
+    setCheckoutMode(initialMode === 'tokens' ? 'tokens' : 'vip');
     setFeedback(null);
     api.getVipPlans()
       .then((res) => {
@@ -47,18 +61,29 @@ export default function VipUpgradeModal({
           adminCardNumber: res.adminCardNumber,
           adminCardName: res.adminCardName,
           vipPrices: res.vipPrices || { '1': 290000, '3': 750000, '6': 1350000 },
+          vipBundledAiTokens: res.vipBundledAiTokens || DEFAULT_BUNDLED_TOKENS,
+          aiTokenPacks: res.aiTokenPacks || DEFAULT_TOKEN_PACKS,
         });
         if (Array.isArray(res.payments)) setPayments(res.payments);
         if (onVipUpdated && res.role) {
-          onVipUpdated(res.role, res.subscriptionEndDate);
+          onVipUpdated(res.role, res.subscriptionEndDate, res.aiTokens);
         }
       })
       .catch((err) => {
         console.warn('Failed to fetch VIP plans:', err);
       });
-  }, [isOpen]);
+  }, [isOpen, initialMode]);
 
   if (!isOpen) return null;
+
+  const isVipOrAdmin = userRole === 'VIP' || userRole === 'ADMIN';
+  const tokenPacksList = Object.values(vipInfo.aiTokenPacks || DEFAULT_TOKEN_PACKS).sort(
+    (a, b) => Number(a.tokens) - Number(b.tokens)
+  );
+  const activePack =
+    vipInfo.aiTokenPacks?.[selectedTokenPack] ||
+    tokenPacksList[0] ||
+    DEFAULT_TOKEN_PACKS['100'];
 
   const handleFileChange = (e) => {
     const file = e.target.files?.[0];
@@ -84,7 +109,13 @@ export default function VipUpgradeModal({
     setIsSubmitting(true);
     setFeedback(null);
     try {
-      const res = await api.submitVipPayment(selectedPlan, receiptFile);
+      const isTokenCheckout = checkoutMode === 'tokens';
+      const res = await api.submitVipPayment(
+        isTokenCheckout ? null : selectedPlan,
+        receiptFile,
+        isTokenCheckout ? 'PAYMENT_TYPE_AI_TOKENS' : 'VIP_SUBSCRIPTION',
+        isTokenCheckout ? String(activePack.id || activePack.tokens) : null
+      );
       if (res.payment) {
         setPayments((prev) => [res.payment, ...prev]);
       }
@@ -107,7 +138,7 @@ export default function VipUpgradeModal({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
+      className="fixed inset-0 z-[10000] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
     >
       <div
         dir="rtl"
@@ -118,12 +149,14 @@ export default function VipUpgradeModal({
         <div className="flex items-center justify-between border-b border-gray-800 pb-3">
           <div className="flex items-center gap-2">
             <span className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-lg">
-              👑
+              {checkoutMode === 'tokens' ? '🪙' : '👑'}
             </span>
             <div>
-              <h2 className="text-sm sm:text-base font-extrabold text-white">اشتراک ویژه (VIP)</h2>
+              <h2 className="text-sm sm:text-base font-extrabold text-white">
+                {checkoutMode === 'tokens' ? 'خرید بسته توکن AI' : 'اشتراک ویژه (VIP)'}
+              </h2>
               <span className="text-[10px] sm:text-xs text-gray-400 block">
-                ژورنال نامحدود • هشدار قیمت نامحدود • تایم‌فریم‌های چارت
+                ژورنال نامحدود • سوپرچارت زنده • تحلیل هوشمند AI
               </span>
             </div>
           </div>
@@ -136,9 +169,35 @@ export default function VipUpgradeModal({
           </button>
         </div>
 
-        {/* Current Membership Banner */}
-        <div className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
-          userRole === 'VIP' || userRole === 'ADMIN'
+        {/* Mode Switcher: VIP Subscriptions vs Standalone AI Token Packs */}
+        <div className="grid grid-cols-2 gap-1.5 bg-gray-950 p-1 rounded-xl border border-gray-800">
+          <button
+            type="button"
+            onClick={() => { setCheckoutMode('vip'); setFeedback(null); }}
+            className={`py-2 rounded-lg text-xs font-bold transition-all ${
+              checkoutMode === 'vip'
+                ? 'bg-amber-500 text-gray-950 shadow'
+                : 'text-gray-400 hover:text-white'
+            }`}
+          >
+            👑 اشتراک VIP (+ توکن هدیه)
+          </button>
+          <button
+            type="button"
+            onClick={() => { setCheckoutMode('tokens'); setFeedback(null); }}
+            className={`py-2 rounded-lg text-xs font-bold transition-all ${
+              checkoutMode === 'tokens'
+                ? 'bg-violet-600 text-white shadow'
+                : 'text-gray-400 hover:text-white'
+            }`}
+          >
+            🪙 بسته‌های توکن AI
+          </button>
+        </div>
+
+        {/* Current Membership & AI Token Balance Banner */}
+        <div className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
+          isVipOrAdmin
             ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
             : 'bg-gray-950 border-gray-800 text-gray-300'
         }`}>
@@ -148,43 +207,96 @@ export default function VipUpgradeModal({
               {userRole === 'ADMIN' ? 'مدیر ارشد (دسترسی کامل)' : userRole === 'VIP' ? 'عضو ویژه VIP' : 'کاربر رایگان'}
             </span>
           </div>
-          {userRole === 'VIP' && (
-            <span className="text-[10px] font-mono bg-gray-900 px-2 py-1 rounded-lg border border-amber-500/20">
-              اعتبار تا: {formatDateShort(subscriptionEndDate)}
-            </span>
-          )}
-        </div>
-
-        {/* Plan Selector */}
-        <div className="space-y-2">
-          <span className="text-xs font-bold text-gray-300 block">۱. انتخاب پلن اشتراک:</span>
-          <div className="grid grid-cols-3 gap-2">
-            {plans.map((pl) => {
-              const priceVal = vipInfo.vipPrices?.[String(pl.months)] ?? vipInfo.vipPrices?.[pl.months] ?? 0;
-              const active = selectedPlan === pl.months;
-              return (
-                <button
-                  key={pl.months}
-                  type="button"
-                  onClick={() => setSelectedPlan(pl.months)}
-                  className={`p-2.5 rounded-xl border text-center transition-all flex flex-col items-center gap-1 ${
-                    active
-                      ? 'bg-amber-500/15 border-amber-400 text-white shadow-lg shadow-amber-500/10'
-                      : 'bg-gray-950 border-gray-800 text-gray-400 hover:border-gray-700'
-                  }`}
-                >
-                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-gray-900 text-amber-300 font-medium">
-                    {pl.badge}
-                  </span>
-                  <span className="text-xs sm:text-sm font-extrabold text-white">{pl.title}</span>
-                  <span className="text-[10px] sm:text-xs font-bold text-emerald-400">
-                    {formatToman(priceVal)}
-                  </span>
-                </button>
-              );
-            })}
+          <div className="flex items-center gap-1.5">
+            {isVipOrAdmin && (
+              <span dir="ltr" className="text-[10px] font-mono bg-violet-950/70 text-violet-200 px-2 py-1 rounded-lg border border-violet-500/30">
+                AI Tokens: {aiTokens}
+              </span>
+            )}
+            {userRole === 'VIP' && (
+              <span className="text-[10px] font-mono bg-gray-900 px-2 py-1 rounded-lg border border-amber-500/20">
+                اعتبار تا: {formatDateShort(subscriptionEndDate)}
+              </span>
+            )}
           </div>
         </div>
+
+        {/* Selector: VIP Plan Pricing Cards OR Standalone AI Token Packs */}
+        {checkoutMode === 'vip' ? (
+          <div className="space-y-2">
+            <span className="text-xs font-bold text-gray-300 block">۱. انتخاب پلن اشتراک (همراه با توکن AI):</span>
+            <div className="grid grid-cols-3 gap-2">
+              {plans.map((pl) => {
+                const priceVal = vipInfo.vipPrices?.[String(pl.months)] ?? vipInfo.vipPrices?.[pl.months] ?? 0;
+                const bundledTokens =
+                  vipInfo.vipBundledAiTokens?.[String(pl.months)] ??
+                  vipInfo.vipBundledAiTokens?.[pl.months] ??
+                  DEFAULT_BUNDLED_TOKENS[String(pl.months)];
+                const active = selectedPlan === pl.months;
+                return (
+                  <button
+                    key={pl.months}
+                    type="button"
+                    onClick={() => setSelectedPlan(pl.months)}
+                    className={`p-2.5 rounded-xl border text-center transition-all flex flex-col items-center gap-1 ${
+                      active
+                        ? 'bg-amber-500/15 border-amber-400 text-white shadow-lg shadow-amber-500/10'
+                        : 'bg-gray-950 border-gray-800 text-gray-400 hover:border-gray-700'
+                    }`}
+                  >
+                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-gray-900 text-amber-300 font-medium">
+                      {pl.badge}
+                    </span>
+                    <span className="text-xs sm:text-sm font-extrabold text-white">{pl.title}</span>
+                    <span className="text-[10px] sm:text-xs font-bold text-emerald-400">
+                      {formatToman(priceVal)}
+                    </span>
+                    <span dir="ltr" className="text-[9px] px-1.5 py-0.5 rounded-md bg-violet-500/15 border border-violet-500/30 text-violet-200 font-bold mt-0.5">
+                      Includes {bundledTokens} AI Tokens 🎁
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <span className="text-xs font-bold text-gray-300 block">۱. انتخاب بسته توکن تحلیل هوشمند:</span>
+            {!isVipOrAdmin && (
+              <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200">
+                خرید بسته‌های اضافه توکن مخصوص کاربران VIP است. می‌توانید ابتدا از تب «اشتراک VIP» عضو شوید.
+              </div>
+            )}
+            <div className="grid grid-cols-3 gap-2">
+              {tokenPacksList.map((pack) => {
+                const packKey = String(pack.id || pack.tokens);
+                const active = String(activePack.id || activePack.tokens) === packKey;
+                return (
+                  <button
+                    key={packKey}
+                    type="button"
+                    onClick={() => setSelectedTokenPack(packKey)}
+                    className={`p-2.5 rounded-xl border text-center transition-all flex flex-col items-center gap-1 ${
+                      active
+                        ? 'bg-violet-500/20 border-violet-400 text-white shadow-lg shadow-violet-500/15'
+                        : 'bg-gray-950 border-gray-800 text-gray-400 hover:border-gray-700'
+                    }`}
+                  >
+                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 font-bold">
+                      AI Pack
+                    </span>
+                    <span dir="ltr" className="text-xs sm:text-sm font-extrabold text-white">
+                      {pack.tokens} Tokens
+                    </span>
+                    <span className="text-[10px] sm:text-xs font-bold text-emerald-400">
+                      {formatToman(pack.price)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Bank Card Details */}
         <div className="bg-gradient-to-l from-amber-950/30 via-gray-950 to-gray-950 border border-amber-500/25 rounded-xl p-3.5 space-y-2">
@@ -246,14 +358,20 @@ export default function VipUpgradeModal({
           <button
             type="button"
             onClick={handleSubmitPayment}
-            disabled={isSubmitting || !receiptFile}
+            disabled={isSubmitting || !receiptFile || (checkoutMode === 'tokens' && !isVipOrAdmin)}
             className={`w-full py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all ${
-              isSubmitting || !receiptFile
+              isSubmitting || !receiptFile || (checkoutMode === 'tokens' && !isVipOrAdmin)
                 ? 'bg-gray-800 text-gray-500 cursor-not-allowed'
+                : checkoutMode === 'tokens'
+                ? 'bg-violet-600 hover:bg-violet-500 text-white shadow-lg shadow-violet-500/25'
                 : 'bg-amber-500 hover:bg-amber-400 text-gray-950 shadow-lg shadow-amber-500/20'
             }`}
           >
-            {isSubmitting ? 'در حال ارسال فیش...' : `ارسال فیش پلن ${selectedPlan} ماهه`}
+            {isSubmitting
+              ? 'در حال ارسال فیش...'
+              : checkoutMode === 'tokens'
+              ? `ثبت فیش خرید ${activePack.tokens} توکن AI`
+              : `ارسال فیش پلن ${selectedPlan} ماهه`}
           </button>
         </div>
 
@@ -264,7 +382,12 @@ export default function VipUpgradeModal({
             <div className="space-y-1.5 max-h-32 overflow-y-auto">
               {payments.map((p) => (
                 <div key={p.id} className="bg-gray-950 border border-gray-800 rounded-lg px-3 py-2 flex items-center justify-between text-[11px]">
-                  <span className="text-gray-300">پلن {p.planDuration} ماهه • <span className="font-mono text-gray-500">{p.createdAt}</span></span>
+                  <span className="text-gray-300">
+                    {p.paymentType === 'PAYMENT_TYPE_AI_TOKENS'
+                      ? `🪙 بسته ${p.tokenAmount} توکن AI`
+                      : `👑 پلن ${p.planDuration} ماهه${p.tokenAmount ? ` (+${p.tokenAmount} توکن)` : ''}`}{' '}
+                    • <span className="font-mono text-gray-500">{p.createdAt}</span>
+                  </span>
                   <span className={`px-2 py-0.5 rounded font-bold text-[10px] ${
                     p.status === 'APPROVED'
                       ? 'bg-emerald-500/15 text-emerald-400'

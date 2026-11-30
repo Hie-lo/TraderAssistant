@@ -95,6 +95,16 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "3": 750000,
         "6": 1350000
     },
+    "vip_bundled_ai_tokens": {
+        "1": 50,
+        "3": 200,
+        "6": 500
+    },
+    "ai_token_packs": {
+        "50": {"id": "50", "tokens": 50, "price": 120000, "label": "بسته ۵۰ توکن AI"},
+        "100": {"id": "100", "tokens": 100, "price": 210000, "label": "بسته ۱۰۰ توکن AI"},
+        "250": {"id": "250", "tokens": 250, "price": 450000, "label": "بسته ۲۵۰ توکن AI"}
+    },
     "channel_id": "",
     "channel_post_template": (
         "📊 <b>گزارش معامله {{ pair }}</b>\n\n"

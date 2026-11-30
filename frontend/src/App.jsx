@@ -148,6 +148,7 @@ const App = () => {
   const [subscriptionEndDate, setSubscriptionEndDate] = useState(null);
   const [vipConfig, setVipConfig] = useState(null);
   const [isVipModalOpen, setIsVipModalOpen] = useState(false);
+  const [vipModalMode, setVipModalMode] = useState('vip');
   const [bootstrapLoaded, setBootstrapLoaded] = useState(false);
   const [isVipWelcomeOpen, setIsVipWelcomeOpen] = useState(false);
   const [aiFreeUsesToday, setAiFreeUsesToday] = useState(0);
@@ -211,7 +212,7 @@ const App = () => {
     // Zero-Trust: force-revert tampered client VIP/ADMIN UI state if backend rejects with 403
     api.setOnForbidden((endpoint) => {
       if (
-        endpoint.includes('/api/v1/market/') || endpoint.includes('/api/v1/ai/buy-tokens') ||
+        endpoint.includes('/api/v1/market/') ||
         endpoint.includes('/api/v1/admin/') ||
         endpoint.includes('/regenerate-chart') ||
         endpoint.includes('/publish')
@@ -2923,7 +2924,8 @@ const App = () => {
                 if (typeof usedToday === 'number') setAiFreeUsesToday(usedToday);
                 if (typeof tokens === 'number') setAiTokens(tokens);
               }}
-              onOpenVipModal={() => setIsVipModalOpen(true)}
+              onOpenVipModal={() => { setVipModalMode('vip'); setIsVipModalOpen(true); }}
+              onOpenTokenCheckout={() => { setVipModalMode('tokens'); setIsVipModalOpen(true); }}
               onForceVipLock={() => {
                 setUserRole('USER');
                 setSubscriptionEndDate(null);
@@ -3089,13 +3091,19 @@ const App = () => {
 
       <VipUpgradeModal
         isOpen={isVipModalOpen}
-        onClose={() => setIsVipModalOpen(false)}
+        onClose={() => {
+          setIsVipModalOpen(false);
+          setVipModalMode('vip');
+        }}
         userRole={userRole}
         subscriptionEndDate={subscriptionEndDate}
+        aiTokens={aiTokens}
+        initialMode={vipModalMode}
         initialVipConfig={vipConfig}
-        onVipUpdated={(newRole, newEnd) => {
+        onVipUpdated={(newRole, newEnd, nextTokens) => {
           setUserRole(newRole);
           setSubscriptionEndDate(newEnd);
+          if (typeof nextTokens === 'number') setAiTokens(nextTokens);
         }}
       />
     </div>
