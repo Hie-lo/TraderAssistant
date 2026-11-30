@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     MINI_APP_URL: str = "https://localhost:5173"
     JWT_SECRET: str = ""
     JWT_TTL_SECONDS: int = 900
-    CORS_ORIGINS: List[str] = []
+    CORS_ORIGINS: Union[str, List[str]] = []
     LLM_API_KEY: str = ""
     LLM_PROVIDER: str = ""
     LLM_MODEL: str = ""
