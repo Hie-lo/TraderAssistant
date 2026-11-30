@@ -428,6 +428,40 @@ async def test_ai_chart_validator_vip_gating_ratelimit_and_failsafe(monkeypatch)
             assert r_ok.status_code == 200
             assert r_ok.json()["isFallback"] is False
             assert r_ok.json()["aiTokens"] == 149
+
+            # 8. Gemini SDK (genai.GenerativeModel(settings.LLM_MODEL)) path + Google NotFound 404 handling
+            import google.generativeai as genai
+            from google.api_core.exceptions import NotFound as GoogleNotFound
+
+            seen_models = []
+
+            class FakeGeminiModel:
+                def __init__(self, model_name, system_instruction=None):
+                    seen_models.append(model_name)
+
+                async def generate_content_async(self, prompt, **kwargs):
+                    if seen_models[-1] == "gemini-missing":
+                        raise GoogleNotFound("404 models/gemini-missing is not found for API version v1beta")
+                    return type("Resp", (), {"text": "### Gemini Review\n- Valid support."})()
+
+            monkeypatch.setattr(genai, "configure", lambda **kwargs: None)
+            monkeypatch.setattr(genai, "GenerativeModel", FakeGeminiModel)
+            monkeypatch.setattr(settings, "LLM_API_KEY", "AIzaFakeGeminiTestKeyValue")
+            monkeypatch.setattr(settings, "LLM_PROVIDER", "gemini")
+
+            monkeypatch.setattr(settings, "LLM_MODEL", "gemini-missing")
+            r_gem_404 = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
+            assert r_gem_404.status_code == 500
+            assert "Server Configuration Error: The specified LLM Model does not exist." in r_gem_404.json()["detail"]
+            assert (await ac.get("/api/v1/ai/balance")).json()["aiTokens"] == 149
+
+            monkeypatch.setattr(settings, "LLM_MODEL", "gemini-1.5-flash")
+            r_gem_ok = await ac.post("/api/v1/ai/analyze-chart", json=valid_payload)
+            assert r_gem_ok.status_code == 200
+            assert r_gem_ok.json()["provider"] == "gemini"
+            assert r_gem_ok.json()["model"] == "gemini-1.5-flash"
+            assert seen_models == ["gemini-missing", "gemini-1.5-flash"]
+            assert r_gem_ok.json()["aiTokens"] == 148
     finally:
         app.dependency_overrides.pop(get_current_user, None)
         RateLimiter._action_requests.clear()

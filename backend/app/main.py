@@ -94,6 +94,7 @@ async def lifespan(app: FastAPI):
     """Application lifespan: orchestrates DB schema, RAM caches, scheduler, and background bot polling."""
     global bot_polling_task
     logger.info("Initializing Trading Assistant backend...")
+    logger.info(f"Loaded LLM Model from config: {settings.LLM_MODEL}")
 
     # 1. Create DB tables with retry loop in case PostgreSQL DNS/startup lags behind backend
     max_db_attempts = 5

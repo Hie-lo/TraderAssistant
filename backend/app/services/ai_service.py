@@ -1,5 +1,6 @@
 from typing import Any, Dict, List
 import httpx
+import google.generativeai as genai
 
 from app.core.config import settings
 from app.core.exceptions import AppException, BusinessValidationError
@@ -21,11 +22,13 @@ class AIService:
 
     @staticmethod
     def _resolve_provider_and_model() -> tuple[str, str]:
-        provider = (settings.LLM_PROVIDER or "").strip().lower()
-        key = settings.LLM_API_KEY.strip()
+        provider = (settings.LLM_PROVIDER or "").strip().strip("\"'").lower()
+        key = settings.LLM_API_KEY.strip().strip("\"'")
         if not provider:
             provider = "gemini" if key.startswith("AIza") else "openai"
-        model = (settings.LLM_MODEL or "").strip()
+        model = (settings.LLM_MODEL or "").strip().strip("\"'")
+        if model.startswith("models/"):
+            model = model[len("models/"):]
         if not model:
             model = "gemini-2.0-flash" if provider == "gemini" else "gpt-4o-mini"
         return provider, model
@@ -138,28 +141,20 @@ class AIService:
         user_prompt = cls._summarize_market_context(symbol, timeframe, candles, shapes, indicators)
 
         try:
-            async with httpx.AsyncClient(timeout=20.0) as client:
-                if provider == "gemini":
-                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-                    res = await client.post(
-                        url,
-                        headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                        json={
-                            "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
-                            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-                            "generationConfig": {"temperature": 0.3, "maxOutputTokens": 700},
-                        },
-                    )
-                    res.raise_for_status()
-                    data = res.json()
-                    text = (
-                        data.get("candidates", [{}])[0]
-                        .get("content", {})
-                        .get("parts", [{}])[0]
-                        .get("text", "")
-                        .strip()
-                    )
-                else:
+            if provider == "gemini":
+                genai.configure(api_key=api_key, transport="rest")
+                gemini_model = genai.GenerativeModel(
+                    model_name=model,
+                    system_instruction=SYSTEM_PROMPT,
+                )
+                response = await gemini_model.generate_content_async(
+                    user_prompt,
+                    generation_config={"temperature": 0.3, "max_output_tokens": 700},
+                    request_options={"timeout": 20.0},
+                )
+                text = (getattr(response, "text", None) or "").strip()
+            else:
+                async with httpx.AsyncClient(timeout=20.0) as client:
                     res = await client.post(
                         "https://api.openai.com/v1/chat/completions",
                         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
@@ -203,8 +198,15 @@ class AIService:
                 status_code=503,
             )
         except Exception as e:
+            err_lower = str(e).lower()
+            exc_name = type(e).__name__.lower()
             logger.error(f"LLM API Call Failed ({provider}/{model}): {str(e)}", exc_info=True)
-            if "model not found" in str(e).lower():
+            if (
+                "notfound" in exc_name
+                or "404" in err_lower
+                or "model not found" in err_lower
+                or ("model" in err_lower and "not found" in err_lower)
+            ):
                 raise AppException(
                     "Server Configuration Error: The specified LLM Model does not exist. Please contact the administrator to update the .env file.",
                     status_code=500,
