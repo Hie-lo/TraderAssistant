@@ -10,9 +10,17 @@ let tokenExpiresAt = 0;
 let tokenRequestPromise = null;
 let forbiddenHandler = null;
 
-const getInitData = () => {
-  if (typeof window !== "undefined" && window.Telegram?.WebApp?.initData) {
-    return window.Telegram.WebApp.initData;
+export const getInitData = () => {
+  if (typeof window !== "undefined" && window.Telegram?.WebApp) {
+    try {
+      window.Telegram.WebApp.ready?.();
+    } catch (e) {
+      // Ignore WebApp ready errors on older hosts
+    }
+    const raw = window.Telegram.WebApp.initData;
+    if (typeof raw === "string" && raw.trim().length > 0) {
+      return raw.trim();
+    }
   }
   return typeof import.meta !== "undefined" && import.meta.env?.DEV ? "DEV_MOCK_USER" : "";
 };
@@ -31,12 +39,14 @@ const ensureAccessToken = async (forceRefresh = false) => {
   }
 
   tokenRequestPromise = (async () => {
+    const initData = getInitData();
     const res = await fetch("/api/v1/auth/telegram", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-Telegram-Init-Data": getInitData(),
+        "X-Telegram-Init-Data": initData,
       },
+      body: JSON.stringify({ initData }),
     });
     if (!res.ok) {
       let detail = t("errors.authError", { status: res.status });

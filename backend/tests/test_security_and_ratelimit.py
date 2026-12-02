@@ -122,15 +122,24 @@ async def test_jwt_exchange_revocation_and_production_zero_trust(monkeypatch):
 
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            # 1. Production mode rejects DEV_MOCK_USER and raw initData without Bearer JWT
+            # 1. Production mode rejects DEV_MOCK_USER and empty initData (with diagnostic warning log)
+            from app.api.v1 import auth as auth_module
+
+            warn_logs = []
+            monkeypatch.setattr(auth_module.logger, "warning", lambda msg, *a, **kw: warn_logs.append(str(msg)))
+
+            r_empty = await ac.post("/api/v1/auth/telegram", headers={"X-Forwarded-For": "203.0.113.42"})
+            assert r_empty.status_code == 401
+            assert any("Auth Attempt Failed: Client sent empty initData. Client IP: 203.0.113.42" in m for m in warn_logs)
+
             r_mock = await ac.post("/api/v1/auth/telegram", headers={"X-Telegram-Init-Data": "DEV_MOCK_USER"})
             assert r_mock.status_code == 401
 
             r_raw_bootstrap = await ac.get("/api/v1/bootstrap", headers={"X-Telegram-Init-Data": signed_init})
             assert r_raw_bootstrap.status_code == 401
 
-            # 2. Valid HMAC initData exchanges cleanly for short-lived Bearer JWT
-            r_auth = await ac.post("/api/v1/auth/telegram", headers={"X-Telegram-Init-Data": signed_init})
+            # 2. Valid HMAC initData (header or JSON body) exchanges cleanly for short-lived Bearer JWT
+            r_auth = await ac.post("/api/v1/auth/telegram", json={"initData": signed_init})
             assert r_auth.status_code == 200
             token_data = r_auth.json()
             jwt_token = token_data["accessToken"]

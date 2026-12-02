@@ -1,12 +1,14 @@
 from typing import Optional
-from fastapi import APIRouter, Body, Depends, Header
+from fastapi import APIRouter, Body, Depends, Header, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, resolve_authoritative_role
 from app.core.access_control import AccessControl
+from app.core.config import settings
 from app.core.dynamic_config import DynamicConfig
 from app.core.exceptions import AuthenticationError, MaintenanceModeActive
+from app.core.logger import logger
 from app.core.rate_limiter import RateLimiter
 from app.core.security import (
     create_access_token,
@@ -34,12 +36,23 @@ class AuthTokenResponseSchema(CamelModel):
 
 @router.post("/telegram", response_model=AuthTokenResponseSchema)
 async def exchange_telegram_init_data(
+    request: Request,
     payload: Optional[TelegramAuthRequestSchema] = Body(default=None),
     x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
     db: AsyncSession = Depends(get_db),
 ):
     """Validates Telegram Mini App initData via HMAC-SHA256 and issues a short-lived HS256 JWT."""
-    raw_init_data = x_telegram_init_data or (payload.init_data if payload else None)
+    raw_init_data = (x_telegram_init_data or (payload.init_data if payload else "") or "").strip()
+    if not raw_init_data and settings.ENV_MODE.lower() != "development":
+        forwarded_for = request.headers.get("X-Forwarded-For")
+        client_ip = (
+            forwarded_for.split(",")[0].strip()
+            if forwarded_for
+            else (request.client.host if request.client else "Unknown")
+        )
+        logger.warning(f"Auth Attempt Failed: Client sent empty initData. Client IP: {client_ip}")
+        raise AuthenticationError("داده‌های احراز هویت تلگرام ارسال نشده است.")
+
     verified = verify_telegram_init_data(raw_init_data)
 
     RateLimiter.check_action_limit(
