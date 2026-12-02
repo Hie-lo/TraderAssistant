@@ -167,7 +167,51 @@ const ensureAccessToken = async (forceRefresh = false) => {
   }
 };
 
+const compressImageForUpload = async (file, maxDimension = 1600, maxDirectBytes = 750 * 1024) => {
+  if (!file || typeof window === "undefined" || typeof document === "undefined") return file;
+  if (!String(file.type || "").startsWith("image/") || file.size <= maxDirectBytes) {
+    return file;
+  }
+
+  try {
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("Image decode failed"));
+        el.src = objectUrl;
+      });
+      const srcW = img.naturalWidth || img.width;
+      const srcH = img.naturalHeight || img.height;
+      if (!srcW || !srcH) return file;
+
+      const scale = Math.min(1, maxDimension / Math.max(srcW, srcH));
+      const dstW = Math.max(1, Math.round(srcW * scale));
+      const dstH = Math.max(1, Math.round(srcH * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = dstW;
+      canvas.height = dstH;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return file;
+      ctx.drawImage(img, 0, 0, dstW, dstH);
+
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
+      if (!blob || blob.size >= file.size) return file;
+      const cleanName = (file.name || "receipt").replace(/\.[^.]+$/, "") + ".jpg";
+      return new File([blob], cleanName, { type: "image/jpeg" });
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  } catch (e) {
+    return file;
+  }
+};
+
 const extractErrorDetail = async (response) => {
+  if (response.status === 413) {
+    return t("errors.payloadTooLarge");
+  }
   let errorDetail = t("errors.serverError", { status: response.status });
   try {
     const errJson = await response.json();
@@ -329,7 +373,8 @@ export const api = {
     return `${proto}//${window.location.host}/api/v1/market/stream?${params.toString()}`;
   },
 
-  submitVipPayment: (planDuration, file, paymentType = "VIP_SUBSCRIPTION", tokenPackId = null) => {
+  submitVipPayment: async (planDuration, file, paymentType = "VIP_SUBSCRIPTION", tokenPackId = null) => {
+    const uploadFile = await compressImageForUpload(file);
     const formData = new FormData();
     formData.append("payment_type", paymentType);
     if (planDuration !== null && planDuration !== undefined) {
@@ -338,7 +383,7 @@ export const api = {
     if (tokenPackId !== null && tokenPackId !== undefined) {
       formData.append("token_pack_id", String(tokenPackId));
     }
-    formData.append("file", file);
+    formData.append("file", uploadFile);
     return request("/api/v1/payments", {
       method: "POST",
       body: formData,
@@ -388,9 +433,10 @@ export const api = {
       method: "DELETE",
     }),
 
-  uploadTradeChart: (tradeId, file) => {
+  uploadTradeChart: async (tradeId, file) => {
+    const uploadFile = await compressImageForUpload(file);
     const formData = new FormData();
-    formData.append("file", file);
+    formData.append("file", uploadFile);
     return request(`/api/v1/trades/${tradeId}/chart-upload`, {
       method: "POST",
       body: formData,

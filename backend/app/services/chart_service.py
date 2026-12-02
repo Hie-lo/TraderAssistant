@@ -218,7 +218,7 @@ class ChartService:
         static_subpath: str,
         previous_image_url: Optional[str] = None,
     ) -> str:
-        max_mb = DynamicConfig.get("max_chart_upload_mb", 2.0)
+        max_mb = DynamicConfig.get("max_chart_upload_mb", 10.0)
         max_bytes = int(max_mb * 1024 * 1024)
         if len(file_bytes) > max_bytes:
             raise BusinessValidationError(f"حجم فایل بیش از سقف مجاز ({max_mb} مگابایت) است.")

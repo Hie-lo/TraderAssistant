@@ -60,6 +60,7 @@ const fa = {
   errors: {
     authError: 'خطای احراز هویت ({status})',
     serverError: 'خطای سرور ({status})',
+    payloadTooLarge: 'حجم تصویر ارسالی بیش از حد مجاز است. لطفاً تصویر کم‌حجم‌تری انتخاب کنید.',
   },
   authGuard: {
     connecting: 'در حال اتصال به سرورهای تلگرام...',
