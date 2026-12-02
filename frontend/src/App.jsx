@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { api } from './api/client';
+import { api, getTelegramUserProfile } from './api/client';
 import VipUpgradeModal from './components/VipUpgradeModal';
 import AdminCustomerPanel from './components/AdminCustomerPanel';
 import VipWelcomeModal, { VIP_WELCOME_DISMISSED_KEY } from './components/VipWelcomeModal';
@@ -122,13 +122,7 @@ const buildDynamicPair = (symbol, rawPrice) => {
   };
 };
 
-const getTelegramUser = () => {
-  try {
-    return window.Telegram?.WebApp?.initDataUnsafe?.user || null;
-  } catch (e) {
-    return null;
-  }
-};
+const getTelegramUser = () => getTelegramUserProfile();
 
 const App = () => {
   // --- Navigation & User State ---

@@ -10,19 +10,105 @@ let tokenExpiresAt = 0;
 let tokenRequestPromise = null;
 let forbiddenHandler = null;
 
+const INIT_DATA_CACHE_KEY = "tg_init_data_cache_v1";
+
+const urlSafeDecode = (val) => {
+  try {
+    return decodeURIComponent(String(val).replace(/\+/g, "%20"));
+  } catch (e) {
+    return String(val);
+  }
+};
+
+const parseTelegramParams = (rawQuery) => {
+  const params = {};
+  const cleaned = String(rawQuery || "").replace(/^[?#]/, "");
+  if (!cleaned) return params;
+  for (const part of cleaned.split("&")) {
+    if (!part) continue;
+    const eqIdx = part.indexOf("=");
+    const key = urlSafeDecode(eqIdx === -1 ? part : part.slice(0, eqIdx));
+    const value = eqIdx === -1 ? "" : urlSafeDecode(part.slice(eqIdx + 1));
+    params[key] = value;
+  }
+  return params;
+};
+
+const extractTgWebAppDataFromUrl = () => {
+  if (typeof window === "undefined") return "";
+  const hashData = parseTelegramParams(window.location.hash).tgWebAppData;
+  if (typeof hashData === "string" && hashData.trim().length > 0) {
+    return hashData.trim();
+  }
+  const searchData = parseTelegramParams(window.location.search).tgWebAppData;
+  if (typeof searchData === "string" && searchData.trim().length > 0) {
+    return searchData.trim();
+  }
+  return "";
+};
+
 export const getInitData = () => {
-  if (typeof window !== "undefined" && window.Telegram?.WebApp) {
-    try {
-      window.Telegram.WebApp.ready?.();
-    } catch (e) {
-      // Ignore WebApp ready errors on older hosts
+  if (typeof window !== "undefined") {
+    if (window.Telegram?.WebApp) {
+      try {
+        window.Telegram.WebApp.ready?.();
+      } catch (e) {
+        // Ignore WebApp ready errors on older hosts
+      }
+      const sdkData = window.Telegram.WebApp.initData;
+      if (typeof sdkData === "string" && sdkData.trim().length > 0) {
+        const cleanSdk = sdkData.trim();
+        try {
+          window.sessionStorage?.setItem(INIT_DATA_CACHE_KEY, cleanSdk);
+        } catch (e) {
+          // Ignore storage quota/privacy mode errors
+        }
+        return cleanSdk;
+      }
     }
-    const raw = window.Telegram.WebApp.initData;
-    if (typeof raw === "string" && raw.trim().length > 0) {
-      return raw.trim();
+
+    // Fallback when telegram-web-app.js CDN is blocked/slow (e.g. restricted networks): read #tgWebAppData directly
+    const urlData = extractTgWebAppDataFromUrl();
+    if (urlData) {
+      try {
+        window.sessionStorage?.setItem(INIT_DATA_CACHE_KEY, urlData);
+      } catch (e) {
+        // Ignore storage errors
+      }
+      return urlData;
+    }
+
+    // Fallback across WebView reloads when hash fragment is dropped
+    try {
+      const tgSessionRaw = window.sessionStorage?.getItem("__telegram__initParams");
+      if (tgSessionRaw) {
+        const parsedTgSession = JSON.parse(tgSessionRaw);
+        if (typeof parsedTgSession?.tgWebAppData === "string" && parsedTgSession.tgWebAppData.trim().length > 0) {
+          return parsedTgSession.tgWebAppData.trim();
+        }
+      }
+      const cachedData = window.sessionStorage?.getItem(INIT_DATA_CACHE_KEY);
+      if (typeof cachedData === "string" && cachedData.trim().length > 0) {
+        return cachedData.trim();
+      }
+    } catch (e) {
+      // Ignore storage access/JSON errors
     }
   }
   return typeof import.meta !== "undefined" && import.meta.env?.DEV ? "DEV_MOCK_USER" : "";
+};
+
+export const getTelegramUserProfile = () => {
+  try {
+    const sdkUser = typeof window !== "undefined" ? window.Telegram?.WebApp?.initDataUnsafe?.user : null;
+    if (sdkUser) return sdkUser;
+    const rawInit = getInitData();
+    if (!rawInit || rawInit === "DEV_MOCK_USER") return null;
+    const rawUserJson = parseTelegramParams(rawInit).user;
+    return rawUserJson ? JSON.parse(rawUserJson) : null;
+  } catch (e) {
+    return null;
+  }
 };
 
 const clearSessionToken = () => {
@@ -49,6 +135,13 @@ const ensureAccessToken = async (forceRefresh = false) => {
       body: JSON.stringify({ initData }),
     });
     if (!res.ok) {
+      if (res.status === 401 && typeof window !== "undefined") {
+        try {
+          window.sessionStorage?.removeItem(INIT_DATA_CACHE_KEY);
+        } catch (e) {
+          // Ignore storage errors
+        }
+      }
       let detail = t("errors.authError", { status: res.status });
       try {
         const errJson = await res.json();
