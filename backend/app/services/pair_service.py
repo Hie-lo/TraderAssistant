@@ -1,3 +1,5 @@
+import json
+import os
 import re
 import time
 from typing import List, Dict, Any, Optional
@@ -88,6 +90,83 @@ class PairService:
     _cached_pairs: List[Dict[str, Any]] = []
     _cache_ts: float = 0.0
     _CACHE_TTL_SEC: int = 120
+    _directory_cache: List[Dict[str, Any]] = []
+    _directory_mtime: float = -1.0
+    _MARKET_SYMBOLS_PATH: str = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "data",
+        "market_symbols.json",
+    )
+
+    @classmethod
+    def _load_directory_entries(cls) -> List[Dict[str, Any]]:
+        try:
+            mtime = os.path.getmtime(cls._MARKET_SYMBOLS_PATH)
+        except OSError:
+            return []
+        if cls._directory_cache and mtime == cls._directory_mtime:
+            return cls._directory_cache
+        with open(cls._MARKET_SYMBOLS_PATH, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+        if not isinstance(raw, list):
+            return []
+        cls._directory_cache = [item for item in raw if isinstance(item, dict) and item.get("symbol")]
+        cls._directory_mtime = mtime
+        return cls._directory_cache
+
+    @classmethod
+    def _format_directory_item(cls, raw: Dict[str, Any], live_map: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+        sym = str(raw["symbol"]).strip().upper()
+        category = str(raw.get("category") or "Crypto").strip()
+        subcategory = str(raw.get("subcategory") or "Altcoins").strip()
+        name = str(raw.get("name") or sym).strip()
+        live = live_map.get(sym)
+
+        if category.lower() == "crypto" and sym.endswith("USDT"):
+            base = sym[:-4]
+            label = f"{base} / USDT"
+        elif category.lower() == "forex" and len(sym) == 6:
+            base = sym[:3]
+            label = f"{sym[:3]} / {sym[3:]}"
+        else:
+            base = sym
+            label = sym
+
+        meta = _PAIR_META.get(sym, {})
+        color_idx = sum(ord(ch) for ch in base) % len(_BADGE_COLORS)
+        price_val = live["defaultPrice"] if live else format_pair_price(raw.get("defaultPrice") or 0)
+        return {
+            "symbol": sym,
+            "name": name,
+            "category": category,
+            "subcategory": subcategory,
+            "label": label,
+            "base": base,
+            "icon": raw.get("icon") or meta.get("icon") or base[:3] if category.lower() != "crypto" else (meta.get("icon") or base[:2]),
+            "color": raw.get("color") or meta.get("color") or _BADGE_COLORS[color_idx],
+            "defaultPrice": str(price_val),
+            "step": float(raw.get("step") or (live["step"] if live else meta.get("step") or infer_price_step(price_val))),
+            "change_pct": float(live.get("change_pct") or 0.0) if live else 0.0,
+        }
+
+    @classmethod
+    def get_market_directory(cls) -> List[Dict[str, Any]]:
+        """Returns structured multi-asset market directory enriched with cached exchange prices."""
+        entries = cls._load_directory_entries()
+        live_map = {p["symbol"]: p for p in cls._cached_pairs}
+        directory = [cls._format_directory_item(item, live_map) for item in entries]
+        seen = {item["symbol"] for item in directory}
+
+        for p in cls._cached_pairs:
+            if p["symbol"] not in seen:
+                directory.append({
+                    **p,
+                    "name": p.get("base") or p["symbol"],
+                    "category": "Crypto",
+                    "subcategory": "Altcoins",
+                })
+                seen.add(p["symbol"])
+        return directory
 
     @classmethod
     def _build_pair_item(cls, symbol: str, last_price: Any, change_pct: Any = 0.0) -> Dict[str, Any]:

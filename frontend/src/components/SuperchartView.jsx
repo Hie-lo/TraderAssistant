@@ -11,7 +11,6 @@ import {
   X,
   Move,
   ChevronDown,
-  Search,
   SlidersHorizontal,
   Brain,
   Loader2,
@@ -22,6 +21,7 @@ import { chartStreamManager, normalizeCandlePayload } from '../services/ChartStr
 import CenteredModal from './CenteredModal';
 import SimpleMarkdown from './SimpleMarkdown';
 import AccordionHistoryItem from './AccordionHistoryItem';
+import SymbolDirectoryModal from './SymbolDirectoryModal';
 import { t } from '../locales';
 
 const TIMEFRAMES = [
@@ -254,7 +254,7 @@ const SuperchartView = ({
   const [draggingSepId, setDraggingSepId] = useState(null);
 
   const [isSymbolModalOpen, setIsSymbolModalOpen] = useState(false);
-  const [symbolSearch, setSymbolSearch] = useState('');
+  const [directorySymbols, setDirectorySymbols] = useState([]);
   const [isIndicatorsModalOpen, setIsIndicatorsModalOpen] = useState(false);
 
   const [activeIndicators, setActiveIndicators] = useState(() => {
@@ -1001,6 +1001,15 @@ const SuperchartView = ({
       .catch(() => {
         // Ignore transient balance fetch errors; bootstrap fallback stays in place
       });
+    api.getMarketSymbols()
+      .then((list) => {
+        if (active && Array.isArray(list) && list.length > 0) {
+          setDirectorySymbols(list);
+        }
+      })
+      .catch(() => {
+        // Ignore transient directory errors; prop fallback stays in place
+      });
     return () => {
       active = false;
       if (aiToastTimerRef.current) window.clearTimeout(aiToastTimerRef.current);
@@ -1199,32 +1208,34 @@ const SuperchartView = ({
     window.addEventListener('touchcancel', onEnd);
   };
 
-  const pairOptions = useMemo(
-    () =>
-      pairs.length > 0
+  const pairOptions = useMemo(() => {
+    const baseList =
+      directorySymbols.length > 0
+        ? directorySymbols
+        : pairs.length > 0
         ? pairs
         : [
-            { symbol: 'BTCUSDT', label: 'BTC / USDT', base: 'BTC', icon: '₿', color: 'text-yellow-500 bg-yellow-500/10', defaultPrice: '64250.00' },
-            { symbol: 'ETHUSDT', label: 'ETH / USDT', base: 'ETH', icon: 'Ξ', color: 'text-indigo-400 bg-indigo-500/10', defaultPrice: '3420.00' },
-          ],
-    [pairs]
-  );
+            { symbol: 'BTCUSDT', name: 'Bitcoin', category: 'Crypto', subcategory: 'Majors', label: 'BTC / USDT', base: 'BTC', icon: '₿', color: 'text-yellow-500 bg-yellow-500/10', defaultPrice: '64250.00' },
+            { symbol: 'ETHUSDT', name: 'Ethereum', category: 'Crypto', subcategory: 'Majors', label: 'ETH / USDT', base: 'ETH', icon: 'Ξ', color: 'text-indigo-400 bg-indigo-500/10', defaultPrice: '3420.00' },
+          ];
+
+    if (directorySymbols.length === 0 || pairs.length === 0) return baseList;
+    const seen = new Set(baseList.map((item) => item.symbol));
+    const extras = pairs
+      .filter((p) => p?.symbol && !seen.has(p.symbol))
+      .map((p) => ({
+        ...p,
+        name: p.name || p.base || p.symbol,
+        category: p.category || 'Crypto',
+        subcategory: p.subcategory || 'Altcoins',
+      }));
+    return extras.length > 0 ? [...baseList, ...extras] : baseList;
+  }, [directorySymbols, pairs]);
 
   const activePairObj = useMemo(
     () => pairOptions.find((p) => p.symbol === symbol) || pairOptions[0],
     [pairOptions, symbol]
   );
-
-  const filteredPairs = useMemo(() => {
-    const q = symbolSearch.trim().toLowerCase();
-    if (!q) return pairOptions;
-    return pairOptions.filter(
-      (p) =>
-        p.symbol.toLowerCase().includes(q) ||
-        (p.label && p.label.toLowerCase().includes(q)) ||
-        (p.base && p.base.toLowerCase().includes(q))
-    );
-  }, [pairOptions, symbolSearch]);
 
   return (
     <div
@@ -1244,10 +1255,7 @@ const SuperchartView = ({
           {/* TradingView-style Symbol Modal Trigger */}
           <button
             type="button"
-            onClick={() => {
-              setSymbolSearch('');
-              setIsSymbolModalOpen(true);
-            }}
+            onClick={() => setIsSymbolModalOpen(true)}
             className="flex items-center gap-1.5 bg-gray-900 hover:bg-gray-800 border border-gray-700/80 px-2 py-1 rounded-lg text-[11px] font-bold text-white transition-colors"
           >
             <span className={`w-4 h-4 rounded flex items-center justify-center text-[9px] font-bold shrink-0 ${activePairObj?.color || 'text-amber-400 bg-amber-500/10'}`}>
@@ -1536,66 +1544,15 @@ const SuperchartView = ({
         </div>
       </div>
 
-      {/* Phase 3: Centered Symbol Selector Modal */}
-      <CenteredModal
+      {/* Global Market Directory Modal */}
+      <SymbolDirectoryModal
         isOpen={isSymbolModalOpen}
         onClose={() => setIsSymbolModalOpen(false)}
-        title="انتخاب نماد معاملاتی"
-        subtitle="ارز مورد نظر را جستجو و انتخاب کنید"
-      >
-        <div className="space-y-3">
-          <div className="relative">
-            <input
-              type="text"
-              value={symbolSearch}
-              onChange={(e) => setSymbolSearch(e.target.value)}
-              placeholder="جستجوی نماد (مثلاً BTC)..."
-              autoFocus
-              className="w-full bg-gray-950 border border-gray-700 rounded-xl pr-8 pl-3 py-2 text-xs text-white outline-none focus:border-amber-500"
-            />
-            <Search size={14} className="text-gray-500 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          </div>
-
-          <div className="max-h-64 overflow-y-auto space-y-1 pr-0.5">
-            {filteredPairs.length === 0 ? (
-              <div className="text-xs text-gray-500 text-center py-6">
-                نمادی با این نام یافت نشد
-              </div>
-            ) : (
-              filteredPairs.map((pair) => {
-                const rowPrice = marketPrices[pair.symbol] || pair.defaultPrice || '0.00';
-                const isSelected = pair.symbol === symbol;
-                return (
-                  <button
-                    key={pair.symbol}
-                    type="button"
-                    onClick={() => {
-                      setSymbol(pair.symbol);
-                      setIsSymbolModalOpen(false);
-                      setSymbolSearch('');
-                    }}
-                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs transition-colors ${
-                      isSelected
-                        ? 'bg-amber-500/15 border border-amber-500/40 text-amber-300 font-bold'
-                        : 'hover:bg-gray-800/80 text-gray-200 border border-transparent'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <span className={`w-6 h-6 rounded-lg flex items-center justify-center text-[11px] font-bold shrink-0 ${pair.color || 'text-amber-400 bg-amber-500/10'}`}>
-                        {pair.icon || '•'}
-                      </span>
-                      <span>{pair.label || pair.symbol}</span>
-                    </span>
-                    <span dir="ltr" className="font-mono text-[11px] text-gray-300">
-                      ${rowPrice}
-                    </span>
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </div>
-      </CenteredModal>
+        symbols={pairOptions}
+        selectedSymbol={symbol}
+        onSelect={(pair) => setSymbol(pair.symbol)}
+        marketPrices={marketPrices}
+      />
 
       {/* Phase 3: Centered Indicators Modal */}
       <CenteredModal

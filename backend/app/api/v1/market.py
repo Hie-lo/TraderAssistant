@@ -6,7 +6,7 @@ from typing import Dict, Optional, Set, Tuple
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 
-from app.api.deps import require_vip_role, resolve_authoritative_role
+from app.api.deps import get_current_user, require_vip_role, resolve_authoritative_role
 from app.core.access_control import AccessControl
 from app.core.config import settings
 from app.core.dynamic_config import DynamicConfig
@@ -26,6 +26,7 @@ from app.core.security import (
 )
 from app.database.session import AsyncSessionLocal
 from app.services.market_service import MarketService
+from app.services.pair_service import PairService
 
 router = APIRouter(prefix="/market", tags=["Market"])
 
@@ -243,6 +244,14 @@ def _normalize_symbol_and_tf(symbol: str, timeframe: str) -> tuple[str, str]:
     if tf not in ALLOWED_TIMEFRAMES:
         raise BusinessValidationError("تایم‌فریم نامعتبر است.")
     return norm_symbol, tf
+
+
+@router.get("/symbols")
+async def get_market_symbols(
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Returns the structured multi-market symbol directory for instant client-side caching & search."""
+    return {"symbols": PairService.get_market_directory()}
 
 
 @router.get("/klines")

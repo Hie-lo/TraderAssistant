@@ -460,6 +460,30 @@ async def test_pair_service_unified_pairs(monkeypatch):
     matched = await PairService.find_pair("eth")
     assert matched is not None and matched["symbol"] == "ETHUSDT"
 
+    # Global Market Directory endpoint returns structured categories + enriches live prices
+    monkeypatch.undo()
+    from httpx import AsyncClient as RealAsyncClient, ASGITransport
+    from app.main import app
+    from app.api.deps import get_current_user
+    from app.core.security import AuthenticatedUser
+
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(id=444555, first_name="DirUser", role="USER")
+    try:
+        async with RealAsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            r_dir = await ac.get("/api/v1/market/symbols")
+            assert r_dir.status_code == 200
+            sym_list = r_dir.json()["symbols"]
+            assert len(sym_list) >= 50
+            by_sym = {item["symbol"]: item for item in sym_list}
+            assert by_sym["BTCUSDT"]["category"] == "Crypto"
+            assert by_sym["BTCUSDT"]["subcategory"] == "Majors"
+            assert by_sym["BTCUSDT"]["defaultPrice"] == "95000.50"
+            assert by_sym["DOGEUSDT"]["subcategory"] == "Memecoins"
+            assert by_sym["EURUSD"]["category"] == "Forex"
+            assert by_sym["AAPL"]["category"] == "Stocks"
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
 
 @pytest.mark.asyncio
 async def test_vip_subscription_admin_panel_and_chart_features(monkeypatch):

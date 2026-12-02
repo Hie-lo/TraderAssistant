@@ -29,6 +29,7 @@ ENV/
 
 # Logs & Storage generated files
 *.log
+logs/
 backend/logs/*
 !backend/logs/.gitkeep
 storage/

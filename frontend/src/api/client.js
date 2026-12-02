@@ -9,6 +9,8 @@ let accessToken = null;
 let tokenExpiresAt = 0;
 let tokenRequestPromise = null;
 let forbiddenHandler = null;
+let marketSymbolsCache = null;
+let marketSymbolsPromise = null;
 
 const INIT_DATA_CACHE_KEY = "tg_init_data_cache_v1";
 
@@ -299,6 +301,25 @@ export const api = {
   acceptTos: () => request("/api/v1/users/accept-tos", { method: "POST" }),
 
   getPairs: (signal = null) => request("/api/v1/pairs", signal ? { signal } : {}),
+
+  getMarketSymbols: async (forceRefresh = false) => {
+    if (!forceRefresh && Array.isArray(marketSymbolsCache)) {
+      return marketSymbolsCache;
+    }
+    if (!forceRefresh && marketSymbolsPromise) {
+      return marketSymbolsPromise;
+    }
+    marketSymbolsPromise = request("/api/v1/market/symbols")
+      .then((res) => {
+        const list = Array.isArray(res?.symbols) ? res.symbols : [];
+        marketSymbolsCache = list;
+        return list;
+      })
+      .finally(() => {
+        marketSymbolsPromise = null;
+      });
+    return marketSymbolsPromise;
+  },
 
   createTrade: (tradeData) =>
     request("/api/v1/trades", {

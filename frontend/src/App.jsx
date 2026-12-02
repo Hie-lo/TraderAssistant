@@ -7,6 +7,7 @@ import VipChartOverlay from './components/VipChartOverlay';
 import SuperchartView from './components/SuperchartView';
 import TermsOfServiceModal from './components/TermsOfServiceModal';
 import AccordionHistoryItem from './components/AccordionHistoryItem';
+import SymbolDirectoryModal from './components/SymbolDirectoryModal';
 import { t } from './locales';
 
 const FALLBACK_PAIRS = [
@@ -138,9 +139,9 @@ const App = () => {
     return getTelegramUser()?.photo_url || null;
   });
 
-  // --- Dynamic Pairs & Strategies from Backend ---
+  // --- Dynamic Pairs, Global Market Directory & Strategies from Backend ---
   const [pairs, setPairs] = useState(FALLBACK_PAIRS);
-  const [pairsLoading, setPairsLoading] = useState(false);
+  const [directorySymbols, setDirectorySymbols] = useState([]);
   const [userRole, setUserRole] = useState('USER');
   const [subscriptionEndDate, setSubscriptionEndDate] = useState(null);
   const [vipConfig, setVipConfig] = useState(null);
@@ -177,7 +178,6 @@ const App = () => {
   // --- Pair Selector & Live Price State ---
   const [selectedPair, setSelectedPair] = useState(FALLBACK_PAIRS[0]);
   const [isPairDropdownOpen, setIsPairDropdownOpen] = useState(false);
-  const [pairSearch, setPairSearch] = useState('');
   const [livePrice, setLivePrice] = useState(FALLBACK_PAIRS[0].defaultPrice);
   const [priceColor, setPriceColor] = useState('text-gray-200');
 
@@ -330,6 +330,15 @@ const App = () => {
       }
     };
     loadBootstrap();
+    api.getMarketSymbols()
+      .then((list) => {
+        if (isMounted && Array.isArray(list) && list.length > 0) {
+          setDirectorySymbols(list);
+        }
+      })
+      .catch(() => {
+        // Fallback pairs remain active
+      });
     return () => {
       isMounted = false;
       api.setOnForbidden(null);
@@ -420,7 +429,6 @@ const App = () => {
     let isCancelled = false;
 
     const fetchDynamicPairs = async () => {
-      setPairsLoading(true);
       const endpoints = [
         'https://api.binance.com/api/v3/ticker/24hr',
         'https://data-api.binance.vision/api/v3/ticker/24hr',
@@ -478,9 +486,7 @@ const App = () => {
       }
     };
 
-    fetchDynamicPairs().finally(() => {
-      if (!isCancelled) setPairsLoading(false);
-    });
+    fetchDynamicPairs();
 
     return () => {
       isCancelled = true;
@@ -555,6 +561,10 @@ const App = () => {
     setLivePrice(initialPrice);
     setPriceColor('text-gray-200');
 
+    if (!currentSymbol.endsWith('USDT')) {
+      return undefined;
+    }
+
     let ws;
     try {
       const streamSymbol = currentSymbol.toLowerCase();
@@ -601,17 +611,29 @@ const App = () => {
     };
   }, [selectedPair.symbol]);
 
-  // --- Filtered Pairs for Search ---
-  const filteredPairs = useMemo(() => {
-    const list = pairs || FALLBACK_PAIRS;
-    const q = pairSearch.trim().toLowerCase();
-    if (!q) return list.slice(0, 50);
-    return list.filter((p) =>
-      p.symbol?.toLowerCase().includes(q) ||
-      p.label?.toLowerCase().includes(q) ||
-      p.base?.toLowerCase().includes(q)
-    ).slice(0, 80);
-  }, [pairs, pairSearch]);
+  // --- Unified Global Market Directory (JSON categories + live active Binance pairs) ---
+  const unifiedDirectorySymbols = useMemo(() => {
+    const baseList =
+      directorySymbols.length > 0
+        ? directorySymbols
+        : (pairs || FALLBACK_PAIRS).map((p) => ({
+            ...p,
+            name: p.name || p.base || p.symbol,
+            category: p.category || 'Crypto',
+            subcategory: p.subcategory || 'Altcoins',
+          }));
+
+    const seen = new Set(baseList.map((item) => item.symbol));
+    const liveExtras = (pairs || [])
+      .filter((p) => p?.symbol && !seen.has(p.symbol))
+      .map((p) => ({
+        ...p,
+        name: p.name || p.base || p.symbol,
+        category: p.category || 'Crypto',
+        subcategory: p.subcategory || 'Altcoins',
+      }));
+    return liveExtras.length > 0 ? [...baseList, ...liveExtras] : baseList;
+  }, [directorySymbols, pairs]);
 
   // --- Filtered General Strategies for Search Bar ---
   const filteredGeneralStrategies = useMemo(() => {
@@ -1691,58 +1713,25 @@ const App = () => {
                       {selectedPair.label}
                       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={`transition-transform ${isPairDropdownOpen ? 'rotate-180' : ''}`}><polyline points="6 9 12 15 18 9"/></svg>
                     </div>
-                    <span className="text-[10px] text-gray-400 block">Perpetual</span>
+                    <span className="text-[10px] text-gray-400 block truncate max-w-[140px]">
+                      {selectedPair.name || 'Perpetual'}
+                    </span>
                   </div>
                 </button>
 
-                {/* Searchable Pair Dropdown */}
-                {isPairDropdownOpen && (
-                  <div className="absolute right-0 mt-2 w-60 sm:w-64 max-w-[calc(100vw-2rem)] bg-gray-900 border border-gray-700 rounded-xl shadow-2xl p-2 z-30">
-                    <div className="relative mb-2">
-                      <input
-                        type="text"
-                        value={pairSearch}
-                        onChange={(e) => setPairSearch(e.target.value)}
-                        placeholder="جستجوی ارز (مثلاً BTC)..."
-                        className="w-full bg-gray-950 border border-gray-700 rounded-lg pr-8 pl-3 py-1.5 text-xs text-white outline-none focus:border-blue-500"
-                        autoFocus
-                      />
-                      <svg width="13" height="13" className="text-gray-500 absolute right-2.5 top-1/2 -translate-y-1/2" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                    </div>
-                    <div className="max-h-48 overflow-y-auto space-y-1">
-                      {pairsLoading && pairs.length <= FALLBACK_PAIRS.length && (
-                        <div className="text-[10px] text-gray-500 text-center py-1">در حال دریافت جفت‌ارزهای بازار...</div>
-                      )}
-                      {filteredPairs.length === 0 ? (
-                        <div className="text-xs text-gray-500 text-center py-4">جفت‌ارزی با این نام یافت نشد</div>
-                      ) : filteredPairs.map((pair) => {
-                        const rowPrice = pair.symbol === selectedPair.symbol ? livePrice : (marketPrices[pair.symbol] || pair.defaultPrice);
-                        return (
-                        <button
-                          key={pair.symbol}
-                          onClick={() => {
-                            setSelectedPair(pair);
-                            setEntryPrice('');
-                            setStopLossPrice('');
-                            setTakeProfitPrice('');
-                            setIsPairDropdownOpen(false);
-                            setPairSearch('');
-                          }}
-                          className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs transition-colors ${
-                            selectedPair.symbol === pair.symbol ? 'bg-blue-600/20 text-blue-400 font-bold' : 'hover:bg-gray-800 text-gray-300'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2">
-                            <span className={`w-5 h-5 rounded flex items-center justify-center text-[10px] font-bold shrink-0 ${pair.color}`}>{pair.icon}</span>
-                            {pair.label}
-                          </span>
-                          <span dir="ltr" className="font-mono text-[11px] text-gray-300">${rowPrice}</span>
-                        </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
+                <SymbolDirectoryModal
+                  isOpen={isPairDropdownOpen}
+                  onClose={() => setIsPairDropdownOpen(false)}
+                  symbols={unifiedDirectorySymbols}
+                  selectedSymbol={selectedPair.symbol}
+                  onSelect={(pair) => {
+                    setSelectedPair(pair);
+                    setEntryPrice('');
+                    setStopLossPrice('');
+                    setTakeProfitPrice('');
+                  }}
+                  marketPrices={marketPrices}
+                />
               </div>
 
               <div className="text-left">
@@ -2998,7 +2987,7 @@ const App = () => {
         {activeTab === 'superchart' && (
           bootstrapLoaded && (userRole === 'VIP' || userRole === 'ADMIN') ? (
             <SuperchartView
-              pairs={pairs}
+              pairs={unifiedDirectorySymbols}
               marketPrices={marketPrices}
               initialSymbol={selectedPair?.symbol || 'BTCUSDT'}
               userRole={userRole}
