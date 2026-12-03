@@ -9,6 +9,7 @@ import TermsOfServiceModal from './components/TermsOfServiceModal';
 import AccordionHistoryItem from './components/AccordionHistoryItem';
 import SymbolDirectoryModal from './components/SymbolDirectoryModal';
 import ResilienceScanner from './components/ResilienceScanner';
+import BottomNav from './components/BottomNav';
 import { t } from './locales';
 
 const FALLBACK_PAIRS = [
@@ -158,8 +159,7 @@ const App = () => {
   const [aiHistoryItems, setAiHistoryItems] = useState([]);
   const [aiHistoryHasMore, setAiHistoryHasMore] = useState(false);
   const [loadingAiHistory, setLoadingAiHistory] = useState(false);
-  const [adminSlotMode, setAdminSlotMode] = useState('admin');
-  const [isAdminDrawerOpen, setIsAdminDrawerOpen] = useState(false);
+  const [isToolsDrawerOpen, setIsToolsDrawerOpen] = useState(false);
   const [superchartTimeframe, setSuperchartTimeframe] = useState('15m');
   const [isRegeneratingChart, setIsRegeneratingChart] = useState(false);
   const [channelTemplate, setChannelTemplate] = useState('');
@@ -224,7 +224,7 @@ const App = () => {
       ) {
         setUserRole('USER');
         setSubscriptionEndDate(null);
-        setIsAdminDrawerOpen(false);
+        setIsToolsDrawerOpen(false);
         setActiveTab((prev) => (prev === 'admin' ? 'calc' : prev));
       }
     });
@@ -3021,7 +3021,7 @@ const App = () => {
                 setSelectedPair(buildDynamicPair(sym, marketPricesRef.current[sym] || '0.00'));
               }
               if (tf) setSuperchartTimeframe(tf);
-              if (userRole === 'ADMIN') setAdminSlotMode('superchart');
+              setIsToolsDrawerOpen(false);
               setActiveTab('superchart');
             }}
           />
@@ -3057,150 +3057,19 @@ const App = () => {
           )
         )}
 
-        {/* ==================== BOTTOM NAVIGATION BAR (DOCK) ==================== */}
-        <div className="shrink-0 bg-gray-950/95 backdrop-blur-md border-t border-gray-800/90 px-2 sm:px-4 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] z-30">
-          <div className="max-w-md mx-auto grid grid-cols-5 items-end">
-            
-            {/* 1. Far Right: Journal (ژورنال) */}
-            <button
-              type="button"
-              onClick={() => { setActiveTab('journal'); setSelectedTradeId(null); setIsAdminDrawerOpen(false); }}
-              className={`flex flex-col items-center justify-center py-1 rounded-xl transition-all relative ${
-                activeTab === 'journal' ? 'text-blue-400' : 'text-gray-500 hover:text-gray-300'
-              }`}
-            >
-              <div className="relative">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
-                <span className="-top-1.5 -right-2.5 bg-gray-800 border border-gray-700 text-gray-300 text-[8px] font-mono px-1 rounded-full absolute">
-                  {trades.length}
-                </span>
-              </div>
-              <span className="text-[9px] sm:text-[10px] font-bold mt-1">ژورنال</span>
-            </button>
-
-            {/* 2. Right of Home: Risk Calculator (ماشین‌حساب) */}
-            <button
-              type="button"
-              onClick={() => { setActiveTab('calc'); setSelectedTradeId(null); setIsAdminDrawerOpen(false); }}
-              className={`flex flex-col items-center justify-center py-1 rounded-xl transition-all ${
-                activeTab === 'calc' ? 'text-blue-400' : 'text-gray-500 hover:text-gray-300'
-              }`}
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="16" y1="14" x2="16" y2="18"/><path d="M16 10h.01"/><path d="M12 10h.01"/><path d="M8 10h.01"/><path d="M12 14h.01"/><path d="M8 14h.01"/><path d="M12 18h.01"/><path d="M8 18h.01"/></svg>
-              <span className="text-[9px] sm:text-[10px] font-bold mt-1">ماشین‌حساب</span>
-            </button>
-
-            {/* 3. Center (Larger & Prominent): Home (صفحه اصلی) */}
-            <div className="flex flex-col items-center justify-end py-1">
-              <button
-                type="button"
-                onClick={() => { setActiveTab('home'); setSelectedTradeId(null); setIsAdminDrawerOpen(false); }}
-                className={`-mt-4 w-11 h-11 sm:w-12 sm:h-12 rounded-2xl flex items-center justify-center transition-all border-4 border-gray-900 shadow-xl ${
-                  activeTab === 'home'
-                    ? 'bg-gradient-to-tr from-blue-600 to-indigo-500 text-white shadow-blue-500/40 scale-105'
-                    : 'bg-gray-800 hover:bg-gray-700 text-gray-300'
-                }`}
-              >
-                <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
-              </button>
-              <span className={`text-[10px] sm:text-[11px] font-extrabold mt-1 ${activeTab === 'home' ? 'text-blue-400' : 'text-gray-400'}`}>
-                صفحه اصلی
-              </span>
-            </div>
-
-            {/* 4. Chart / Admin Toggle Slot with Slide-Up Admin Drawer */}
-            <div className="relative flex flex-col items-center justify-center">
-              {userRole === 'ADMIN' && (
-                <div
-                  className={`absolute bottom-full mb-2 w-full rounded-xl bg-gray-900 border border-indigo-500/40 shadow-xl shadow-black/60 overflow-hidden transition-all duration-200 ease-out origin-bottom z-40 ${
-                    isAdminDrawerOpen
-                      ? 'opacity-100 translate-y-0 scale-y-100 pointer-events-auto'
-                      : 'opacity-0 translate-y-2 scale-y-90 pointer-events-none'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextMode = adminSlotMode === 'admin' ? 'superchart' : 'admin';
-                      setAdminSlotMode(nextMode);
-                      setActiveTab(nextMode);
-                      setSelectedTradeId(null);
-                      setIsAdminDrawerOpen(false);
-                    }}
-                    className="w-full py-2 px-1 flex flex-col items-center justify-center gap-0.5 text-amber-300 hover:bg-indigo-500/20 transition-colors"
-                  >
-                    {adminSlotMode === 'admin' ? (
-                      <>
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
-                        <span className="text-[9px] font-bold">چارت</span>
-                      </>
-                    ) : (
-                      <>
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-                        <span className="text-[9px] font-bold">مدیریت</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedTradeId(null);
-                  if (userRole === 'ADMIN') {
-                    if (activeTab === adminSlotMode) {
-                      setIsAdminDrawerOpen((prev) => !prev);
-                    } else {
-                      setActiveTab(adminSlotMode);
-                      setIsAdminDrawerOpen(false);
-                    }
-                  } else {
-                    setActiveTab('superchart');
-                  }
-                }}
-                className={`w-full flex flex-col items-center justify-center py-1 rounded-xl transition-all ${
-                  activeTab === 'admin' || activeTab === 'superchart'
-                    ? 'text-amber-400'
-                    : 'text-gray-400 hover:text-amber-300'
-                }`}
-              >
-                {userRole === 'ADMIN' && adminSlotMode === 'admin' ? (
-                  <>
-                    <div className="relative">
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-                      <span className="-top-1 -right-1.5 text-[7px] text-amber-300 absolute">▲</span>
-                    </div>
-                    <span className="text-[9px] sm:text-[10px] font-bold mt-1">مدیریت</span>
-                  </>
-                ) : (
-                  <>
-                    <div className="relative">
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
-                      {userRole === 'ADMIN' && (
-                        <span className="-top-1 -right-1.5 text-[7px] text-amber-300 absolute">▲</span>
-                      )}
-                    </div>
-                    <span className="text-[9px] sm:text-[10px] font-bold mt-1">چارت</span>
-                  </>
-                )}
-              </button>
-            </div>
-
-            {/* 5. Far Left: Portfolio (پورتفولیو) */}
-            <button
-              type="button"
-              onClick={() => { setActiveTab('portfolio'); setSelectedTradeId(null); setIsAdminDrawerOpen(false); }}
-              className={`flex flex-col items-center justify-center py-1 rounded-xl transition-all ${
-                activeTab === 'portfolio' ? 'text-blue-400' : 'text-gray-500 hover:text-gray-300'
-              }`}
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></svg>
-              <span className="text-[9px] sm:text-[10px] font-bold mt-1">پورتفولیو</span>
-            </button>
-
-          </div>
-        </div>
+        {/* ==================== BOTTOM NAVIGATION BAR & TOOLS DRAWER ==================== */}
+        <BottomNav
+          activeTab={activeTab}
+          onSelectTab={(nextTab) => {
+            setActiveTab(nextTab);
+            setSelectedTradeId(null);
+          }}
+          tradesCount={trades.length}
+          userRole={userRole}
+          isToolsOpen={isToolsDrawerOpen}
+          onToggleTools={() => setIsToolsDrawerOpen((prev) => !prev)}
+          onCloseTools={() => setIsToolsDrawerOpen(false)}
+        />
 
       </div>
 
