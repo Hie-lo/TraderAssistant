@@ -1677,7 +1677,15 @@ const SuperchartView = ({
         ) : (
           <div className="space-y-2">
             {recentAiItems.map((item) => (
-              <AccordionHistoryItem key={item.id} item={item} />
+              <AccordionHistoryItem
+                key={item.id}
+                item={item}
+                knownSymbols={pairOptions}
+                onOpenChart={(sym) => {
+                  setSymbol(sym);
+                  setIsRecentAiOpen(false);
+                }}
+              />
             ))}
           </div>
         )}

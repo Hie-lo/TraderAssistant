@@ -387,8 +387,8 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  analyzeResilience: () =>
-    request("/api/v1/ai/analyze-resilience", {
+  analyzeResilience: (timeframe = "1w") =>
+    request(`/api/v1/ai/analyze-resilience?timeframe=${encodeURIComponent(timeframe)}`, {
       method: "POST",
     }),
 

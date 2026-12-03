@@ -30,16 +30,15 @@ SYSTEM_PROMPT = (
 )
 
 RESILIENCE_SYSTEM_PROMPT = (
-    "You are an anonymous, automated quantitative AI advisor. UNDER NO CIRCUMSTANCES should you mention your identity, model name, OpenAI, Google, DeepSeek, or any AI provider.\n"
-    "You are an elite quantitative AI advisor. You are provided with the Top 15 altcoins exhibiting the highest Relative Strength (RS) against Bitcoin over the past 1 week and 1 month.\n"
-    "RULE 1: Filter out purely speculative Memecoins (e.g., PEPE, WIF, FLOKI, SHIB) even if their RS is high.\n"
-    "RULE 2: Prioritize coins belonging to strong fundamental narratives: Layer 1s (e.g., SOL, SUI, APT), DePIN/AI (e.g., RENDER, TAO, FET), and Blue-chip DeFi (e.g., LINK, ONDO, AAVE).\n"
-    "RULE 3: Select exactly the TOP 3 strongest candidates that pass all rules.\n"
-    "OUTPUT FORMAT: Output strictly in Persian. For each of the 3 coins, provide: "
-    "1. Coin Symbol (e.g., SOLUSDT), "
-    "2. The Narrative/Category (e.g., L1, AI, DeFi), "
-    "3. A 2-sentence logical justification why its high RS and fundamentals make it a strong buy for the upcoming BTC reversal. "
-    f"End with a legal disclaimer.{MANDATORY_RISK_WARNING}"
+    "You are an anonymous, automated quantitative AI investment advisor. UNDER NO CIRCUMSTANCES should you mention your identity, model name, OpenAI, Google, DeepSeek, or any AI provider.\n"
+    "DO NOT include your internal reasoning, chain of thought, analysis scratchpad, or step-by-step evaluation in the output. Provide ONLY the final JSON answer.\n"
+    "You are given pre-calculated Relative Strength (RS) candidates against Bitcoin for one specific timeframe.\n"
+    "RULE 1: Filter out purely speculative Memecoins (e.g., PEPE, WIF, FLOKI, SHIB, DOGE, BONK, BOME, NOT, MEME) even if their RS is high.\n"
+    "RULE 2: Prioritize coins belonging to strong fundamental narratives: Layer 1s (e.g., SOL, SUI, APT, ALGO, NEAR, AVAX, TON), DePIN/AI (e.g., RENDER, TAO, FET), and Blue-chip DeFi (e.g., LINK, ONDO, AAVE, UNI).\n"
+    "RULE 3: Select strictly the TOP 3 strongest candidates that pass all rules (or fewer only if fewer non-memecoins exist in the input).\n"
+    "STRICT OUTPUT FORMAT: Return ONLY a valid JSON object matching this exact schema (no markdown fences, no commentary outside JSON):\n"
+    '{"recommendations": [{"symbol": "SOLUSDT", "category": "L1", "justification": "حداکثر دو جمله فارسی تخصصی و روان."}]}\n'
+    "LANGUAGE RULE: Every justification MUST be strictly in concise, professional Persian. Maximum 2 sentences per coin. Zero English reasoning."
 )
 
 _MEMECOIN_BASES = {"DOGE", "SHIB", "PEPE", "WIF", "FLOKI", "BONK", "NOT", "DOGS", "MEME", "TURBO", "BOME", "BRETT"}
@@ -241,12 +240,18 @@ class AIService:
             "cached": False,
         }
 
+    @staticmethod
+    def _strip_thinking_tags(text: str) -> str:
+        cleaned = re.sub(r"<think(?:ing)?>.*?</think(?:ing)?>", "", text or "", flags=re.DOTALL | re.IGNORECASE)
+        return cleaned.strip()
+
     @classmethod
     async def _call_llm(
         cls,
         system_prompt: str,
         user_prompt: str,
         max_tokens: int = 700,
+        allow_reasoning_fallback: bool = True,
     ) -> tuple[str, str, str]:
         """Executes a configured LLM request (Gemini/OpenAI/OpenRouter) with segregated error handling."""
         api_key = settings.LLM_API_KEY.strip()
@@ -261,10 +266,10 @@ class AIService:
                 )
                 response = await gemini_model.generate_content_async(
                     user_prompt,
-                    generation_config={"temperature": 0.3, "max_output_tokens": max_tokens},
+                    generation_config={"temperature": 0.2, "max_output_tokens": max_tokens},
                     request_options={"timeout": 20.0},
                 )
-                text = (getattr(response, "text", None) or "").strip()
+                text = cls._strip_thinking_tags(getattr(response, "text", None) or "")
             else:
                 endpoint_url = OPENAI_COMPATIBLE_ENDPOINTS[provider]
                 headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
@@ -278,8 +283,8 @@ class AIService:
                         headers=headers,
                         json={
                             "model": model,
-                            "temperature": 0.3,
-                            "max_tokens": max(1400, max_tokens),
+                            "temperature": 0.2,
+                            "max_tokens": max(1800, max_tokens),
                             "messages": [
                                 {"role": "system", "content": system_prompt},
                                 {"role": "user", "content": user_prompt},
@@ -300,9 +305,10 @@ class AIService:
                         raw_content = "\n".join(
                             str(part.get("text") or "") for part in raw_content if isinstance(part, dict)
                         )
-                    if not raw_content:
-                        raw_content = msg.get("reasoning_content") or msg.get("reasoning")
-                    text = str(raw_content or "").strip()
+                    text = cls._strip_thinking_tags(str(raw_content or ""))
+                    if not text and allow_reasoning_fallback:
+                        reasoning_raw = msg.get("reasoning_content") or msg.get("reasoning")
+                        text = cls._strip_thinking_tags(str(reasoning_raw or ""))
 
             if not text:
                 raise ValueError("Empty response from LLM provider")
@@ -383,57 +389,55 @@ class AIService:
         return result
 
     @staticmethod
-    def _extract_top_15_resilience_candidates(snapshot: Optional[Dict[str, Any]]) -> tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    def _extract_candidates_for_timeframe(
+        snapshot: Optional[Dict[str, Any]],
+        timeframe: str = "1w",
+    ) -> tuple[Dict[str, Any], List[Dict[str, Any]]]:
+        tf = (timeframe or "1w").strip().lower()
         timeframes = (snapshot or {}).get("timeframes") or {}
-        tf_1w = timeframes.get("1w") or {}
-        tf_1m = timeframes.get("1m") or {}
-        items_1w = {it["symbol"]: it for it in (tf_1w.get("items") or []) if it.get("symbol")}
-        items_1m = {it["symbol"]: it for it in (tf_1m.get("items") or []) if it.get("symbol")}
+        tf_bucket = timeframes.get(tf) or {}
+        raw_items = tf_bucket.get("items") or []
 
-        all_symbols = set(items_1w.keys()) | set(items_1m.keys())
-        merged: List[Dict[str, Any]] = []
-        for sym in all_symbols:
-            if ResilienceService.is_excluded_stablecoin(sym):
+        filtered: List[Dict[str, Any]] = []
+        for row in raw_items:
+            sym = str(row.get("symbol") or "").strip().upper()
+            if not sym or ResilienceService.is_excluded_stablecoin(sym):
                 continue
-            row_1w = items_1w.get(sym) or {}
-            row_1m = items_1m.get(sym) or {}
-            rs_1w = float(row_1w.get("resilienceScore", 0.0))
-            rs_1m = float(row_1m.get("resilienceScore", 0.0))
-            vol_1w_ok = row_1w.get("volumeTrend") == "GROWING" or float(row_1w.get("volumeRatio", 0.0)) >= 1.0
-            vol_1m_ok = row_1m.get("volumeTrend") == "GROWING" or float(row_1m.get("volumeRatio", 0.0)) >= 1.0
-            is_pos_vol = bool(vol_1w_ok or vol_1m_ok)
-
-            base = row_1w.get("base") or row_1m.get("base") or ResilienceService.extract_base_asset(sym)
-            merged.append({
+            base = row.get("base") or ResilienceService.extract_base_asset(sym)
+            vol_ok = row.get("volumeTrend") == "GROWING" or float(row.get("volumeRatio", 0.0)) >= 1.0
+            filtered.append({
                 "symbol": sym,
                 "base": base,
-                "name": row_1w.get("name") or row_1m.get("name") or base,
-                "price": row_1w.get("priceStr") or row_1m.get("priceStr") or "0",
-                "rs_1w": round(rs_1w, 2),
-                "change_1w": round(float(row_1w.get("changePct", 0.0)), 2),
-                "volume_trend_1w": row_1w.get("volumeTrend") or "NEUTRAL",
-                "rs_1m": round(rs_1m, 2),
-                "change_1m": round(float(row_1m.get("changePct", 0.0)), 2),
-                "volume_trend_1m": row_1m.get("volumeTrend") or "NEUTRAL",
-                "positive_volume": is_pos_vol,
-                "_rank_score": rs_1w + rs_1m,
+                "name": row.get("name") or base,
+                "price": row.get("priceStr") or "0",
+                "resilience_score": round(float(row.get("resilienceScore", 0.0)), 2),
+                "change_pct": round(float(row.get("changePct", 0.0)), 2),
+                "volume_trend": row.get("volumeTrend") or "NEUTRAL",
+                "positive_volume": bool(vol_ok),
             })
 
-        positive_vol = sorted((c for c in merged if c["positive_volume"]), key=lambda x: x["_rank_score"], reverse=True)
-        others = sorted((c for c in merged if not c["positive_volume"]), key=lambda x: x["_rank_score"], reverse=True)
+        positive_vol = sorted(
+            (c for c in filtered if c["positive_volume"]),
+            key=lambda x: x["resilience_score"],
+            reverse=True,
+        )
+        others = sorted(
+            (c for c in filtered if not c["positive_volume"]),
+            key=lambda x: x["resilience_score"],
+            reverse=True,
+        )
         top_15 = (positive_vol + others)[:15]
-        for row in top_15:
-            row.pop("_rank_score", None)
-
+        btc_info = tf_bucket.get("btc") or {}
         btc_ctx = {
-            "btc_1w_change_pct": (tf_1w.get("btc") or {}).get("changePct", 0.0),
-            "btc_1m_change_pct": (tf_1m.get("btc") or {}).get("changePct", 0.0),
+            "timeframe": tf,
+            "btc_change_pct": btc_info.get("changePct", 0.0),
+            "btc_price": btc_info.get("priceStr", "0"),
         }
         return btc_ctx, top_15
 
     @staticmethod
     def _extract_selected_symbols(text: str, candidates: List[Dict[str, Any]]) -> List[str]:
-        """Extracts up to 3 candidate symbols referenced in LLM output in order of appearance."""
+        """Extracts up to 3 candidate symbols referenced in text in order of appearance."""
         found: List[tuple[int, str]] = []
         upper_text = (text or "").upper()
         for c in candidates:
@@ -452,31 +456,86 @@ class AIService:
         return ordered
 
     @classmethod
+    def _format_resilience_recommendations(
+        cls,
+        raw_text: str,
+        candidates: List[Dict[str, Any]],
+        timeframe: str,
+        btc_ctx: Dict[str, Any],
+    ) -> tuple[str, List[str]]:
+        """Parses strict JSON from LLM (stripping any fences/CoT) into clean Persian Markdown + top 3 symbols."""
+        tf_fa = {"1d": "امروز", "1w": "هفته گذشته", "1m": "ماهانه", "1y": "سالانه"}.get(timeframe, timeframe)
+        candidate_map = {c["symbol"]: c["symbol"] for c in candidates}
+        for c in candidates:
+            candidate_map.setdefault(c["base"], c["symbol"])
+
+        cleaned = cls._strip_thinking_tags(raw_text)
+        # Extract JSON block if wrapped in ```json ... ``` or accompanied by stray text
+        json_match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+        if json_match:
+            try:
+                parsed = json.loads(json_match.group(0))
+                recs = parsed.get("recommendations") if isinstance(parsed, dict) else None
+                if isinstance(recs, list) and recs:
+                    selected_symbols: List[str] = []
+                    lines = [f"### برترین فرصت‌های اسکنر مقاومت ({tf_fa})", ""]
+                    for idx, rec in enumerate(recs[:3], 1):
+                        if not isinstance(rec, dict):
+                            continue
+                        raw_sym = str(rec.get("symbol") or "").strip().upper().replace("/", "")
+                        norm_sym = candidate_map.get(raw_sym) or (raw_sym if raw_sym.endswith("USDT") else f"{raw_sym}USDT")
+                        if norm_sym and norm_sym not in selected_symbols:
+                            selected_symbols.append(norm_sym)
+                        cat = str(rec.get("category") or "Crypto").strip()
+                        just = str(rec.get("justification") or "").strip()
+                        lines.append(f"**{idx}. {norm_sym}** | `{cat}`\n{just}")
+                        lines.append("")
+                    if selected_symbols:
+                        return cls._ensure_risk_warning("\n".join(lines)), selected_symbols
+            except Exception as parse_err:
+                logger.debug(f"Resilience JSON parse fallback to structured text: {parse_err}")
+
+        # Fallback: strip any leading English reasoning lines before numbered Persian lines
+        persian_lines = [
+            ln for ln in cleaned.splitlines()
+            if ln.strip() and (re.search(r"[\u0600-\u06FF]", ln) or re.match(r"^\s*[#1-3*\-]", ln))
+        ]
+        safe_body = "\n".join(persian_lines).strip()
+        if not re.search(r"[\u0600-\u06FF]", safe_body):
+            # Guardrail: if model leaked English only and failed JSON schema, synthesize clean Persian from rule fallback
+            fallback = cls._build_resilience_offline_fallback(btc_ctx, candidates, timeframe=timeframe)
+            return fallback["analysis"], fallback["selected_symbols"]
+
+        selected = cls._extract_selected_symbols(safe_body, candidates)
+        return cls._ensure_risk_warning(safe_body), selected
+
+    @classmethod
     def _build_resilience_offline_fallback(
         cls,
         btc_ctx: Dict[str, Any],
         candidates: List[Dict[str, Any]],
+        timeframe: str = "1w",
     ) -> Dict[str, Any]:
+        tf_fa = {"1d": "امروز", "1w": "هفته گذشته", "1m": "ماهانه", "1y": "سالانه"}.get(timeframe, timeframe)
         non_memes = [c for c in candidates if c["base"] not in _MEMECOIN_BASES]
         prioritized = sorted(
             non_memes,
-            key=lambda c: (1 if c["base"] in _FUNDAMENTAL_NARRATIVES else 0, c["rs_1w"] + c["rs_1m"]),
+            key=lambda c: (1 if c["base"] in _FUNDAMENTAL_NARRATIVES else 0, c["resilience_score"]),
             reverse=True,
         )[:3]
         lines = [
-            "### برترین فرصت‌های سرمایه‌گذاری (تحلیل هوشمند ساختار و RS)",
-            f"بررسی داده‌های ۱ هفته (BTC: `{btc_ctx['btc_1w_change_pct']:+.2f}%`) و ۱ ماه (BTC: `{btc_ctx['btc_1m_change_pct']:+.2f}%`) پس از حذف استیبل‌کوین‌ها و میم‌کوین‌ها:",
+            f"### برترین فرصت‌های اسکنر مقاومت ({tf_fa})",
+            f"تغییر شاخص BTC در این بازه: `{btc_ctx['btc_change_pct']:+.2f}%`",
             "",
         ]
         for idx, coin in enumerate(prioritized, 1):
-            narrative = _FUNDAMENTAL_NARRATIVES.get(coin["base"], "Altcoin / Infrastructure")
+            narrative = _FUNDAMENTAL_NARRATIVES.get(coin["base"], "Altcoin")
             lines.append(
-                f"**{idx}. {coin['symbol']}** — دسته‌بندی: `{narrative}`\n"
-                f"این رمزارز با امتیاز مقاومت نسبی `{coin['rs_1w']:+.2f}%` در مقیاس هفتگی و `{coin['rs_1m']:+.2f}%` در مقیاس ماهانه نسبت به بیت‌کوین، تقاضای مستمر خریداران را نشان می‌دهد. "
-                f"ترکیب قدرت نسبی مثبت و پشتوانه فاندامنتال در روایت {narrative} باعث می‌شود در چرخش صعودی بعدی بازار شانس رشد پایدارتری داشته باشد."
+                f"**{idx}. {coin['symbol']}** | `{narrative}`\n"
+                f"این رمزارز با امتیاز مقاومت نسبی `{coin['resilience_score']:+.2f}%` عملکردی قوی‌تر از بیت‌کوین در بازه {tf_fa} ثبت کرده است. "
+                f"جایگاه بنیادی آن در دسته {narrative} پتانسیل جذب نقدینگی بالاتری در چرخش صعودی بعدی بازار فراهم می‌کند."
             )
             lines.append("")
-        lines.append("*حالت تحلیل آفلاین فعال است (کلید `LLM_API_KEY` روی سرور تنظیم نشده).*")
         return {
             "analysis": cls._ensure_risk_warning("\n".join(lines)),
             "selected_symbols": [c["symbol"] for c in prioritized],
@@ -487,28 +546,47 @@ class AIService:
         }
 
     @classmethod
-    async def analyze_resilience(cls, snapshot: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-        btc_ctx, top_15 = cls._extract_top_15_resilience_candidates(snapshot)
+    async def analyze_resilience(
+        cls,
+        snapshot: Optional[Dict[str, Any]],
+        timeframe: str = "1w",
+    ) -> Dict[str, Any]:
+        tf = (timeframe or "1w").strip().lower()
+        if tf not in ("1d", "1w", "1m", "1y"):
+            raise BusinessValidationError("بازه زمانی انتخابی نامعتبر است (فقط 1d، 1w، 1m یا 1y).")
+
+        btc_ctx, top_15 = cls._extract_candidates_for_timeframe(snapshot, timeframe=tf)
         if not top_15:
             raise BusinessValidationError(
                 "داده‌های اسکنر مقاومت نسبی برای تحلیل آماده نیست. لطفاً چند لحظه دیگر مجدداً تلاش کنید."
             )
 
         if not settings.LLM_API_KEY.strip():
-            return cls._build_resilience_offline_fallback(btc_ctx, top_15)
+            return cls._build_resilience_offline_fallback(btc_ctx, top_15, timeframe=tf)
 
         user_payload = json.dumps(
-            {"btc_benchmark": btc_ctx, "top_15_candidates": top_15},
+            {"timeframe": tf, "btc_benchmark": btc_ctx, "top_15_candidates": top_15},
             ensure_ascii=False,
         )
         user_prompt = (
-            "Analyze the following pre-calculated 1-week and 1-month Relative Strength JSON dataset and select the TOP 3 investment candidates:\n"
+            f"Timeframe: {tf}\n"
+            "Return ONLY the strict JSON object with TOP 3 candidates (Persian justification, max 2 sentences each):\n"
             f"{user_payload}"
         )
-        text, provider, model = await cls._call_llm(RESILIENCE_SYSTEM_PROMPT, user_prompt, max_tokens=950)
-        selected_symbols = cls._extract_selected_symbols(text, top_15)
+        raw_text, provider, model = await cls._call_llm(
+            RESILIENCE_SYSTEM_PROMPT,
+            user_prompt,
+            max_tokens=1200,
+            allow_reasoning_fallback=False,
+        )
+        formatted_analysis, selected_symbols = cls._format_resilience_recommendations(
+            raw_text,
+            top_15,
+            tf,
+            btc_ctx,
+        )
         return {
-            "analysis": cls._ensure_risk_warning(text),
+            "analysis": formatted_analysis,
             "selected_symbols": selected_symbols,
             "candidates_count": len(top_15),
             "provider": provider,

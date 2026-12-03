@@ -2274,7 +2274,18 @@ const App = () => {
                   <>
                     <div className="space-y-2">
                       {aiHistoryItems.map((item) => (
-                        <AccordionHistoryItem key={item.id} item={item} />
+                        <AccordionHistoryItem
+                          key={item.id}
+                          item={item}
+                          knownSymbols={unifiedDirectorySymbols}
+                          onOpenChart={(sym) => {
+                            const matched = unifiedDirectorySymbols.find((p) => p.symbol === sym);
+                            setSelectedPair(
+                              matched || buildDynamicPair(sym, marketPricesRef.current[sym] || '0.00')
+                            );
+                            setActiveTab('superchart');
+                          }}
+                        />
                       ))}
                     </div>
                     {aiHistoryHasMore && (

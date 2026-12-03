@@ -48,10 +48,12 @@ export default function ResilienceScanner({ onSelectCoin, onBack, onAiBalanceCha
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
+  const [isTfPickerOpen, setIsTfPickerOpen] = useState(false);
   const [isAiModalOpen, setIsAiModalOpen] = useState(false);
   const [isAnalyzingAi, setIsAnalyzingAi] = useState(false);
   const [aiResult, setAiResult] = useState(null);
   const [aiError, setAiError] = useState(null);
+  const [selectedAiTimeframe, setSelectedAiTimeframe] = useState('1w');
 
   const loadAllTimeframes = useCallback(async () => {
     setLoading(true);
@@ -70,12 +72,14 @@ export default function ResilienceScanner({ onSelectCoin, onBack, onAiBalanceCha
     loadAllTimeframes();
   }, [loadAllTimeframes]);
 
-  const handleRunAiAdvisor = async () => {
+  const handleRunAiAdvisor = async (chosenTf = selectedAiTimeframe) => {
+    setIsTfPickerOpen(false);
+    setSelectedAiTimeframe(chosenTf);
     setIsAiModalOpen(true);
     setIsAnalyzingAi(true);
     setAiError(null);
     try {
-      const res = await api.analyzeResilience();
+      const res = await api.analyzeResilience(chosenTf);
       setAiResult(res);
       onAiBalanceChange?.(res.aiFreeUsesToday, res.aiTokens, res.aiDailyFreeLimit);
     } catch (err) {
@@ -134,10 +138,10 @@ export default function ResilienceScanner({ onSelectCoin, onBack, onAiBalanceCha
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-5 space-y-3.5 pb-6">
-        {/* Prominent Glowing AI Investment Advisor CTA Button */}
+        {/* Prominent Glowing AI Investment Advisor Trigger Button (Opens Timeframe Picker) */}
         <button
           type="button"
-          onClick={handleRunAiAdvisor}
+          onClick={() => setIsTfPickerOpen(true)}
           disabled={isAnalyzingAi}
           className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500 hover:brightness-110 active:scale-[0.99] text-gray-950 font-extrabold text-xs sm:text-sm shadow-lg shadow-amber-500/25 ring-1 ring-amber-300/70 flex items-center justify-center gap-2 transition-all disabled:opacity-70"
         >
@@ -323,6 +327,32 @@ export default function ResilienceScanner({ onSelectCoin, onBack, onAiBalanceCha
         )}
       </div>
 
+      {/* Pre-Analysis Macro Timeframe Picker Modal */}
+      <CenteredModal
+        isOpen={isTfPickerOpen}
+        onClose={() => setIsTfPickerOpen(false)}
+        title={t('resilience.aiTfPickerTitle')}
+        subtitle={t('resilience.aiTfPickerSubtitle')}
+      >
+        <div className="grid grid-cols-2 gap-2.5 py-1">
+          {MACRO_TIMEFRAMES.map((tf) => (
+            <button
+              key={tf.id}
+              type="button"
+              onClick={() => handleRunAiAdvisor(tf.id)}
+              className="p-3.5 rounded-2xl bg-gray-950 hover:bg-amber-500/15 border border-gray-800 hover:border-amber-400/60 text-right transition-all flex items-center justify-between gap-2 group"
+            >
+              <span className="text-xs sm:text-sm font-extrabold text-white group-hover:text-amber-300">
+                {t(`resilience.tfOptions.${tf.id}`)}
+              </span>
+              <span dir="ltr" className="font-mono text-[11px] font-bold px-2 py-0.5 rounded-lg bg-gray-900 border border-gray-700 text-amber-300">
+                {tf.id}
+              </span>
+            </button>
+          ))}
+        </div>
+      </CenteredModal>
+
       {/* AI Investment Advisor Result & Skeleton Modal */}
       <CenteredModal
         isOpen={isAiModalOpen}
@@ -372,7 +402,7 @@ export default function ResilienceScanner({ onSelectCoin, onBack, onAiBalanceCha
               ) : (
                 <button
                   type="button"
-                  onClick={handleRunAiAdvisor}
+                  onClick={() => handleRunAiAdvisor(selectedAiTimeframe)}
                   className="px-4 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-300 font-bold text-xs"
                 >
                   {t('resilience.retry')}

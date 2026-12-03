@@ -11,6 +11,8 @@ const fa = {
     tradeStopLoss: 'حد ضرر',
     tradeTakeProfit: 'حد سود',
     tradeResult: 'نتیجه',
+    aiAdvisorHistoryLabel: 'مشاور هوشمند',
+    openCoinChart: 'نمایش چارت {symbol}',
   },
   superchart: {
     aiAnalysis: 'تحلیل هوشمند',
@@ -112,6 +114,14 @@ const fa = {
     aiAdvisorSubtitle: 'بررسی قدرت نسبی ۱ هفته و ۱ ماه + فیلتر فاندامنتال',
     aiAdvisorSelectedTitle: '۳ کاندیدای برتر پیشنهادی (کلیک برای باز کردن چارت)',
     aiAdvisorError: 'خطا در تحلیل هوشمند فرصت‌های بازار. لطفاً دوباره تلاش کنید.',
+    aiTfPickerTitle: 'بازه زمانی تحلیل را انتخاب کنید',
+    aiTfPickerSubtitle: 'تحلیل هوشمند بر اساس قدرت نسبی ارزها در بازه انتخابی انجام می‌شود',
+    tfOptions: {
+      '1d': 'امروز',
+      '1w': 'هفته گذشته',
+      '1m': 'ماهانه',
+      '1y': 'سالانه',
+    },
     tfLabels: {
       '1d': 'امروز',
       '1w': 'هفته گذشته',

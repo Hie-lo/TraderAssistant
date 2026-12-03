@@ -332,10 +332,18 @@ async def analyze_superchart_with_ai(
 @router.post("/analyze-resilience", response_model=AnalyzeResilienceResponseSchema)
 async def analyze_resilience_with_ai(
     request: Request,
+    timeframe: str = Query("1w"),
     current_user: AuthenticatedUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Feeds pre-computed 1w & 1m Top 15 RS candidates from app.state to LLM to extract Top 3 picks."""
+    """Feeds pre-computed Top 15 RS candidates for the chosen macro timeframe to LLM for Top 3 picks."""
+    tf = (timeframe or "1w").strip().lower()
+    if tf not in ("1d", "1w", "1m", "1y"):
+        raise HTTPException(
+            status_code=400,
+            detail="بازه زمانی انتخابی معتبر نیست (فقط 1d، 1w، 1m یا 1y).",
+        )
+
     daily_limit = _get_daily_free_limit()
     effective_role = await resolve_authoritative_role(current_user, db)
     repo, db_user = await _ensure_and_lock_user(db, current_user)
@@ -357,11 +365,11 @@ async def analyze_resilience_with_ai(
     charge_mode = await _charge_ai_quota(db, repo, db_user, effective_role, daily_limit)
 
     try:
-        result = await AIService.analyze_resilience(snapshot)
+        result = await AIService.analyze_resilience(snapshot, timeframe=tf)
         if not result or not str(result.get("analysis") or "").strip():
             raise ValueError("Empty AI resilience analysis payload")
     except Exception as e:
-        logger.error(f"AI Resilience Advisor Failed: {str(e)}", exc_info=True)
+        logger.error(f"AI Resilience Advisor Failed ({tf}): {str(e)}", exc_info=True)
         await _refund_ai_quota(db, repo, current_user.id, charge_mode)
         raise
 
@@ -369,7 +377,7 @@ async def analyze_resilience_with_ai(
         AIAnalysisHistory(
             user_id=current_user.id,
             symbol="BTC_RS",
-            timeframe="1w-1m",
+            timeframe=tf,
             user_shapes_json=[],
             response_content=result["analysis"],
         )

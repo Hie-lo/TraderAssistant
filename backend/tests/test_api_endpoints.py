@@ -1124,31 +1124,46 @@ async def test_resilience_scanner_macro_stablecoin_filter_and_o1_state(monkeypat
             assert tf_1y["items"][0]["symbol"] == "SOLUSDT"
             assert tf_1y["items"][0]["resilienceScore"] == 216.0
 
-            # 3. AI Investment Advisor reads 1w/1m from app.state, enforces prompt rules, extracts Top 3 picks, and preserves quota/refund
+            # 3. AI Investment Advisor enforces strict no-CoT JSON prompt, filters by chosen timeframe, strips <think>, and persists clean Persian
             import google.generativeai as genai
             from app.core.config import settings
             from app.services.ai_service import RESILIENCE_SYSTEM_PROMPT
 
+            assert "DO NOT include your internal reasoning" in RESILIENCE_SYSTEM_PROMPT
             assert "RULE 1: Filter out purely speculative Memecoins" in RESILIENCE_SYSTEM_PROMPT
             assert "RULE 2: Prioritize coins belonging to strong fundamental narratives" in RESILIENCE_SYSTEM_PROMPT
-            assert "RULE 3: Select exactly the TOP 3 strongest candidates" in RESILIENCE_SYSTEM_PROMPT
+            assert "RULE 3: Select strictly the TOP 3 strongest candidates" in RESILIENCE_SYSTEM_PROMPT
 
             # Ensure user has accepted ToS for mutating POST /api/v1/ai/analyze-resilience
             r_tos = await ac.post("/api/v1/users/accept-tos")
             assert r_tos.status_code == 200
 
+            r_bad_tf = await ac.post("/api/v1/ai/analyze-resilience?timeframe=5m")
+            assert r_bad_tf.status_code == 400
+
             captured_sys = []
+            captured_prompts = []
 
             class FakeAdvisorModel:
                 def __init__(self, model_name, system_instruction=None):
                     captured_sys.append((model_name, system_instruction))
 
                 async def generate_content_async(self, prompt, **kwargs):
-                    assert "SOLUSDT" in prompt and "ETHUSDT" in prompt
+                    captured_prompts.append(prompt)
+                    assert '"timeframe": "1m"' in prompt
                     return type(
                         "Resp",
                         (),
-                        {"text": "### انتخاب‌های برتر\n1. **SOLUSDT** (L1): مقاومت نسبی قوی در برابر بیت‌کوین.\n2. **ETHUSDT** (L1): ساختار بنیادی مستحکم.\n"},
+                        {
+                            "text": (
+                                "<think>Need analyze dataset... internal CoT should be stripped</think>\n"
+                                "```json\n"
+                                '{"recommendations": ['
+                                '{"symbol": "SOLUSDT", "category": "L1", "justification": "قدرت نسبی مثبت سولانا در برابر بیت‌کوین نشان‌دهنده ورود نقدینگی هوشمند است. تقاضای پایدار شبکه آن را برای چرخش صعودی مستعد می‌کند."}, '
+                                '{"symbol": "ETHUSDT", "category": "L1", "justification": "اتریوم با پشتوانه بنیادی قوی جایگاه لیدر بازار آلت‌کوین‌ها را حفظ کرده است. حفظ سطوح حمایتی شانس بازگشت سریع آن را بالا می‌برد."}'
+                                "]}\n```"
+                            )
+                        },
                     )()
 
             monkeypatch.setattr(genai, "configure", lambda **kw: None)
@@ -1157,15 +1172,41 @@ async def test_resilience_scanner_macro_stablecoin_filter_and_o1_state(monkeypat
             monkeypatch.setattr(settings, "LLM_PROVIDER", "gemini")
             monkeypatch.setattr(settings, "LLM_MODEL", "gemini-1.5-flash")
 
-            r_ai = await ac.post("/api/v1/ai/analyze-resilience")
+            r_ai = await ac.post("/api/v1/ai/analyze-resilience?timeframe=1m")
             assert r_ai.status_code == 200
             ai_json = r_ai.json()
             assert ai_json["isFallback"] is False
             assert ai_json["selectedSymbols"] == ["SOLUSDT", "ETHUSDT"]
             assert ai_json["candidatesCount"] == 2
-            assert "سلب" not in ai_json["analysis"] or "سیگنال مالی نیست" in ai_json["analysis"]
+            assert "Need analyze dataset" not in ai_json["analysis"]
+            assert "SOLUSDT" in ai_json["analysis"]
+            assert "سیگنال مالی نیست" in ai_json["analysis"]
             assert captured_sys[0][0] == "gemini-1.5-flash"
             assert captured_sys[0][1] == RESILIENCE_SYSTEM_PROMPT
+
+            # Also verify OpenRouter reasoning-only null content NEVER leaks to resilience output (503 + refund)
+            import httpx
+
+            orig_httpx_post = httpx.AsyncClient.post
+
+            class ReasoningOnlyLeakResp:
+                def raise_for_status(self):
+                    return None
+
+                def json(self):
+                    return {"choices": [{"message": {"content": None, "reasoning": "Need analyze dataset... ALGO is L1"}}]}
+
+            async def leak_post(self, url, *args, **kwargs):
+                if "openrouter.ai" in str(url):
+                    return ReasoningOnlyLeakResp()
+                return await orig_httpx_post(self, url, *args, **kwargs)
+
+            monkeypatch.setattr(httpx.AsyncClient, "post", leak_post)
+            monkeypatch.setattr(settings, "LLM_API_KEY", "sk-or-v1-test-openrouter-key")
+            monkeypatch.setattr(settings, "LLM_PROVIDER", "openrouter")
+            r_leak_guard = await ac.post("/api/v1/ai/analyze-resilience?timeframe=1w")
+            assert r_leak_guard.status_code == 503
+            assert "Need analyze dataset" not in r_leak_guard.json()["detail"]
     finally:
         from app.database.session import AsyncSessionLocal
         from app.models.ai_history import AIAnalysisHistory
