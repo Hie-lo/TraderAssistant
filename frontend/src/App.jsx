@@ -10,6 +10,8 @@ import AccordionHistoryItem from './components/AccordionHistoryItem';
 import SymbolDirectoryModal from './components/SymbolDirectoryModal';
 import ResilienceScanner from './components/ResilienceScanner';
 import BottomNav from './components/BottomNav';
+import PortfolioBuilder from './components/PortfolioBuilder';
+import PortfolioDetailView from './components/PortfolioDetailView';
 import { t } from './locales';
 
 const FALLBACK_PAIRS = [
@@ -159,6 +161,12 @@ const App = () => {
   const [aiHistoryItems, setAiHistoryItems] = useState([]);
   const [aiHistoryHasMore, setAiHistoryHasMore] = useState(false);
   const [loadingAiHistory, setLoadingAiHistory] = useState(false);
+  const [calcSubTab, setCalcSubTab] = useState('position'); // 'position' | 'portfolio'
+  const [portfolioBuilderState, setPortfolioBuilderState] = useState({ totalCapital: '1000', items: [] });
+  const [savedPortfolios, setSavedPortfolios] = useState([]);
+  const [loadingPortfolios, setLoadingPortfolios] = useState(false);
+  const [selectedPortfolioDetail, setSelectedPortfolioDetail] = useState(null);
+  const [loadingPortfolioDetail, setLoadingPortfolioDetail] = useState(false);
   const [isToolsDrawerOpen, setIsToolsDrawerOpen] = useState(false);
   const [superchartTimeframe, setSuperchartTimeframe] = useState('15m');
   const [isRegeneratingChart, setIsRegeneratingChart] = useState(false);
@@ -391,11 +399,38 @@ const App = () => {
     }
   };
 
+  const loadSavedPortfolios = useCallback(async () => {
+    setLoadingPortfolios(true);
+    try {
+      const list = await api.getPortfolios();
+      setSavedPortfolios(Array.isArray(list) ? list : []);
+    } catch (err) {
+      console.warn('Failed to load saved portfolios:', err);
+    } finally {
+      setLoadingPortfolios(false);
+    }
+  }, []);
+
+  const handleOpenPortfolioDetail = async (portfolioId) => {
+    setLoadingPortfolioDetail(true);
+    setJournalErrorToast(null);
+    try {
+      const detail = await api.getPortfolioDetail(portfolioId);
+      setSelectedPortfolioDetail(detail);
+    } catch (err) {
+      setJournalErrorToast(err?.message || t('errors.serverError', { status: err?.status || 500 }));
+    } finally {
+      setLoadingPortfolioDetail(false);
+    }
+  };
+
   useEffect(() => {
     if (activeTab === 'journal' && journalSubTab === 'ai' && hasAcceptedTos) {
       loadAiHistoryPage(0, false);
+    } else if (activeTab === 'journal' && journalSubTab === 'portfolios' && hasAcceptedTos) {
+      loadSavedPortfolios();
     }
-  }, [activeTab, journalSubTab, hasAcceptedTos]);
+  }, [activeTab, journalSubTab, hasAcceptedTos, loadSavedPortfolios]);
 
   // --- Fetch Admin Channel Template When Admin Tab Opens ---
   useEffect(() => {
@@ -541,15 +576,20 @@ const App = () => {
     };
   }, []);
 
-  // --- Flush Cached Market Prices to UI Only When Dropdown or Home Strip Is Visible ---
+  // --- Flush Cached Market Prices to UI When Relevant View Is Visible ---
   useEffect(() => {
-    if (!isPairDropdownOpen && activeTab !== 'home') return;
+    const needsLiveFeed =
+      isPairDropdownOpen ||
+      activeTab === 'home' ||
+      (activeTab === 'calc' && calcSubTab === 'portfolio') ||
+      Boolean(selectedPortfolioDetail);
+    if (!needsLiveFeed) return;
     setMarketPrices({ ...marketPricesRef.current });
     const interval = setInterval(() => {
       setMarketPrices({ ...marketPricesRef.current });
     }, 1500);
     return () => clearInterval(interval);
-  }, [isPairDropdownOpen, activeTab]);
+  }, [isPairDropdownOpen, activeTab, calcSubTab, selectedPortfolioDetail]);
 
   // --- Connect to Binance WebSocket for Selected Pair (Race-Condition Safe) ---
   useEffect(() => {
@@ -1721,9 +1761,49 @@ const App = () => {
           </div>
         )}
 
-        {/* ==================== TAB 1: RISK CALCULATOR ==================== */}
+        {/* ==================== TAB 1: RISK CALCULATOR & PORTFOLIO BUILDER ==================== */}
         {activeTab === 'calc' && (
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            {/* Top Mode Switcher: Position Calculator vs Portfolio Builder */}
+            <div className="shrink-0 bg-gray-950 px-3.5 sm:px-5 pt-2.5 pb-2 border-b border-gray-800/80">
+              <div className="grid grid-cols-2 gap-1.5 bg-gray-900 p-1 rounded-xl border border-gray-800">
+                <button
+                  type="button"
+                  onClick={() => setCalcSubTab('position')}
+                  className={`py-2 rounded-lg text-xs font-bold transition-all ${
+                    calcSubTab === 'position'
+                      ? 'bg-blue-600 text-white shadow'
+                      : 'text-gray-400 hover:text-white'
+                  }`}
+                >
+                  {t('calc.positionTab')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCalcSubTab('portfolio')}
+                  className={`py-2 rounded-lg text-xs font-bold transition-all ${
+                    calcSubTab === 'portfolio'
+                      ? 'bg-amber-500 text-gray-950 shadow'
+                      : 'text-gray-400 hover:text-white'
+                  }`}
+                >
+                  {t('calc.portfolioTab')}
+                </button>
+              </div>
+            </div>
+
+            {calcSubTab === 'portfolio' ? (
+              <PortfolioBuilder
+                state={portfolioBuilderState}
+                onChangeState={setPortfolioBuilderState}
+                symbols={unifiedDirectorySymbols}
+                marketPrices={marketPrices}
+                onPortfolioSaved={() => {
+                  loadSavedPortfolios();
+                }}
+              />
+            ) : (
+            <>
             {/* Pair Selector & Live Price Header */}
             <div className="shrink-0 bg-gray-950/90 px-3.5 sm:px-5 py-3 sm:py-3.5 border-b border-gray-800 flex justify-between items-center gap-2 relative z-20">
               <div className="relative">
@@ -2211,11 +2291,19 @@ const App = () => {
                 )}
               </button>
             </div>
+            </>
+            )}
           </div>
         )}
 
-        {/* ==================== TAB 2: TRADE JOURNAL ==================== */}
-        {activeTab === 'journal' && !draftTrade && (
+        {/* ==================== TAB 2: TRADE JOURNAL & SAVED PORTFOLIOS ==================== */}
+        {activeTab === 'journal' && !draftTrade && selectedPortfolioDetail ? (
+          <PortfolioDetailView
+            portfolio={selectedPortfolioDetail}
+            marketPrices={marketPrices}
+            onBack={() => setSelectedPortfolioDetail(null)}
+          />
+        ) : activeTab === 'journal' && !draftTrade && (
           <div className="p-3.5 sm:p-5 flex-1 min-h-0 overflow-y-auto overflow-x-hidden space-y-4 pb-6" onClick={() => setOpenStatusMenuId(null)}>
             {journalErrorToast && (
               <div className="bg-rose-500/10 border border-rose-500/30 rounded-xl p-3 flex items-center justify-between gap-2">
@@ -2239,11 +2327,11 @@ const App = () => {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-1.5 bg-gray-950 p-1 rounded-xl border border-gray-800">
+            <div className="grid grid-cols-3 gap-1.5 bg-gray-950 p-1 rounded-xl border border-gray-800">
               <button
                 type="button"
-                onClick={() => setJournalSubTab('trades')}
-                className={`py-2 rounded-lg text-xs font-bold transition-all ${
+                onClick={() => { setJournalSubTab('trades'); setSelectedPortfolioDetail(null); }}
+                className={`py-2 rounded-lg text-[11px] sm:text-xs font-bold transition-all ${
                   journalSubTab === 'trades' ? 'bg-blue-600 text-white shadow' : 'text-gray-400 hover:text-white'
                 }`}
               >
@@ -2251,12 +2339,21 @@ const App = () => {
               </button>
               <button
                 type="button"
-                onClick={() => setJournalSubTab('ai')}
-                className={`py-2 rounded-lg text-xs font-bold transition-all ${
+                onClick={() => { setJournalSubTab('ai'); setSelectedPortfolioDetail(null); }}
+                className={`py-2 rounded-lg text-[11px] sm:text-xs font-bold transition-all ${
                   journalSubTab === 'ai' ? 'bg-violet-600 text-white shadow' : 'text-gray-400 hover:text-white'
                 }`}
               >
                 🧠 {t('journal.aiAnalysesTab')}
+              </button>
+              <button
+                type="button"
+                onClick={() => { setJournalSubTab('portfolios'); setSelectedPortfolioDetail(null); }}
+                className={`py-2 rounded-lg text-[11px] sm:text-xs font-bold transition-all ${
+                  journalSubTab === 'portfolios' ? 'bg-amber-500 text-gray-950 shadow' : 'text-gray-400 hover:text-white'
+                }`}
+              >
+                💼 {t('journal.portfoliosTab')}
               </button>
             </div>
 
@@ -2299,6 +2396,43 @@ const App = () => {
                       </button>
                     )}
                   </>
+                )}
+              </div>
+            ) : journalSubTab === 'portfolios' ? (
+              <div className="space-y-2.5">
+                {loadingPortfolios ? (
+                  <div className="py-8 text-center text-xs text-gray-400">{t('journal.loadingPortfolios')}</div>
+                ) : savedPortfolios.length === 0 ? (
+                  <div className="bg-gray-950/60 border border-dashed border-gray-800 rounded-2xl p-8 text-center space-y-2">
+                    <div className="text-2xl">💼</div>
+                    <p className="text-xs font-bold text-gray-300">{t('journal.emptyPortfoliosTitle')}</p>
+                    <p className="text-[11px] text-gray-500">{t('journal.emptyPortfoliosDesc')}</p>
+                  </div>
+                ) : (
+                  savedPortfolios.map((pf) => (
+                    <button
+                      key={pf.id}
+                      type="button"
+                      disabled={loadingPortfolioDetail}
+                      onClick={() => handleOpenPortfolioDetail(pf.id)}
+                      className="w-full text-right bg-gray-950 hover:bg-gray-900 border border-gray-800 hover:border-amber-500/40 rounded-2xl p-3.5 flex items-center justify-between gap-2 transition-all"
+                    >
+                      <div className="min-w-0">
+                        <span className="text-xs sm:text-sm font-extrabold text-amber-300 block truncate">
+                          {pf.name}
+                        </span>
+                        <span className="text-[10px] text-gray-400 block mt-0.5">
+                          <span dir="ltr" className="font-mono">{pf.createdAt}</span> • {pf.itemsCount} دارایی
+                        </span>
+                      </div>
+                      <div className="text-left shrink-0">
+                        <span dir="ltr" className="font-mono text-xs sm:text-sm font-extrabold text-emerald-400 block">
+                          ${Number(pf.totalCapital || 0).toFixed(2)}
+                        </span>
+                        <span className="text-[9px] text-gray-500 block">مشاهده نمودار ←</span>
+                      </div>
+                    </button>
+                  ))
                 )}
               </div>
             ) : (

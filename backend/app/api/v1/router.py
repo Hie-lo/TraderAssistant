@@ -7,6 +7,7 @@ from app.api.v1.strategies import router as strategies_router
 from app.api.v1.admin import router as admin_router
 from app.api.v1.payments import router as payments_router
 from app.api.v1.market import router as market_router
+from app.api.v1.portfolios import router as portfolios_router
 from app.api.v1.users import router as users_router
 
 api_v1_router = APIRouter(prefix="/api/v1")
@@ -19,3 +20,4 @@ api_v1_router.include_router(strategies_router)
 api_v1_router.include_router(admin_router)
 api_v1_router.include_router(payments_router)
 api_v1_router.include_router(market_router)
+api_v1_router.include_router(portfolios_router)

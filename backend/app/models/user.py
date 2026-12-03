@@ -40,3 +40,4 @@ class User(Base):
     alerts = relationship("PriceAlert", back_populates="user", cascade="all, delete-orphan")
     payments = relationship("Payment", back_populates="user", cascade="all, delete-orphan")
     ai_analyses = relationship("AIAnalysisHistory", back_populates="user", cascade="all, delete-orphan")
+    portfolios = relationship("PortfolioTracker", back_populates="user", cascade="all, delete-orphan")

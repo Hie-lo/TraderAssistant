@@ -5,6 +5,7 @@ from app.models.trade import Trade
 from app.models.alert import PriceAlert
 from app.models.payment import Payment
 from app.models.ai_history import AIAnalysisHistory
+from app.models.portfolio import PortfolioTracker, PortfolioItem
 from app.models.system import SystemSetting, AdminAuditLog
 
 __all__ = [
@@ -16,6 +17,8 @@ __all__ = [
     "PriceAlert",
     "Payment",
     "AIAnalysisHistory",
+    "PortfolioTracker",
+    "PortfolioItem",
     "SystemSetting",
     "AdminAuditLog",
 ]

@@ -1219,3 +1219,80 @@ async def test_resilience_scanner_macro_stablecoin_filter_and_o1_state(monkeypat
             await session.execute(delete(AIAnalysisHistory).where(AIAnalysisHistory.user_id == 444777))
             await session.execute(delete(User).where(User.id == 444777))
             await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_portfolio_builder_crud_server_math_and_idor():
+    """Verify PortfolioTracker + PortfolioItem CRUD, 100% validation, exact server-side token calculation, and IDOR guard."""
+    from httpx import AsyncClient, ASGITransport
+    from sqlalchemy import delete
+    from app.main import app
+    from app.api.deps import get_current_user
+    from app.core.security import AuthenticatedUser
+    from app.database.session import AsyncSessionLocal
+    from app.models.portfolio import PortfolioTracker
+    from app.models.user import User
+
+    uid_owner = 444881
+    uid_other = 444882
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(id=uid_owner, first_name="Builder", role="USER")
+            r_tos = await ac.post("/api/v1/users/accept-tos")
+            assert r_tos.status_code == 200
+
+            # 1. Reject portfolio allocations not summing to 100%
+            r_bad = await ac.post(
+                "/api/v1/portfolios/",
+                json={
+                    "name": "Bad Portfolio",
+                    "totalCapital": 1000,
+                    "items": [{"symbol": "BTCUSDT", "allocationPercentage": 60, "entryPrice": 50000}],
+                },
+            )
+            assert r_bad.status_code == 400
+
+            # 2. Create valid 3-coin portfolio -> server verifies USDT & exact token amounts
+            r_ok = await ac.post(
+                "/api/v1/portfolios/",
+                json={
+                    "name": "سبد آلت‌کوین",
+                    "totalCapital": 1000,
+                    "items": [
+                        {"symbol": "BTCUSDT", "allocationPercentage": 50.0, "entryPrice": 50000.0},
+                        {"symbol": "SOLUSDT", "allocationPercentage": 25.0, "entryPrice": 200.0},
+                        {"symbol": "ETHUSDT", "allocationPercentage": 25.0, "entryPrice": 2500.0},
+                    ],
+                },
+            )
+            assert r_ok.status_code == 201
+            created = r_ok.json()
+            pf_id = created["id"]
+            assert created["name"] == "سبد آلت‌کوین"
+            assert created["totalCapital"] == 1000.0
+            items_by_sym = {it["symbol"]: it for it in created["items"]}
+            assert items_by_sym["BTCUSDT"]["allocatedUsdt"] == 500.0
+            assert items_by_sym["BTCUSDT"]["tokenAmount"] == 0.01
+            assert items_by_sym["SOLUSDT"]["allocatedUsdt"] == 250.0
+            assert items_by_sym["SOLUSDT"]["tokenAmount"] == 1.25
+
+            # 3. List user portfolios + retrieve deep detail
+            r_list = await ac.get("/api/v1/portfolios/")
+            assert r_list.status_code == 200
+            assert any(p["id"] == pf_id and p["itemsCount"] == 3 for p in r_list.json())
+
+            r_detail = await ac.get(f"/api/v1/portfolios/{pf_id}")
+            assert r_detail.status_code == 200
+            assert len(r_detail.json()["items"]) == 3
+
+            # 4. IDOR guard blocks another user from viewing owner's portfolio
+            app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(id=uid_other, first_name="Snooper", role="USER")
+            r_idor = await ac.get(f"/api/v1/portfolios/{pf_id}")
+            assert r_idor.status_code == 403
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+        async with AsyncSessionLocal() as session:
+            await session.execute(delete(PortfolioTracker).where(PortfolioTracker.user_id.in_([uid_owner, uid_other])))
+            await session.execute(delete(User).where(User.id.in_([uid_owner, uid_other])))
+            await session.commit()

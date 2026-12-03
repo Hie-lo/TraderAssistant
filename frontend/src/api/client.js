@@ -482,4 +482,14 @@ export const api = {
     request(`/api/v1/strategies/${encodeURIComponent(name)}`, {
       method: "DELETE",
     }),
+
+  createPortfolio: (payload) =>
+    request("/api/v1/portfolios/", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getPortfolios: () => request("/api/v1/portfolios/"),
+
+  getPortfolioDetail: (portfolioId) => request(`/api/v1/portfolios/${portfolioId}`),
 };
