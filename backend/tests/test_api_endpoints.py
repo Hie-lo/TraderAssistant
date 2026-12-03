@@ -1031,94 +1031,98 @@ def test_superchart_websocket_stream_vip_gating_and_push(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_resilience_scanner_calculation_sorting_and_ttl_cache(monkeypatch):
-    """Verify RS = alt_chg - btc_chg math, descending sort, volume trend, 60s bounded TTL cache, and invalid TF rejection."""
+async def test_resilience_scanner_macro_stablecoin_filter_and_o1_state(monkeypatch):
+    """Verify stablecoin/USD blacklist pre-filtering, macro 1d/1w/1m/1y RS calculations, background app.state storage, and O(1) endpoint."""
     from httpx import AsyncClient, ASGITransport
-    from app.main import app
+    from app.main import app, refresh_global_resilience_task
     from app.api.deps import get_current_user
     from app.core.security import AuthenticatedUser
     from app.services.market_service import MarketService
     from app.services.pair_service import PairService
-    from app.services.resilience_service import ResilienceService
+    from app.services.resilience_service import ResilienceService, STABLECOINS
 
-    ResilienceService.clear_cache()
+    assert {"RLUSD", "RWUSD", "USD1", "U", "USDC", "USDT"}.issubset(STABLECOINS)
+    assert ResilienceService.is_excluded_stablecoin("RLUSDUSDT") is True
+    assert ResilienceService.is_excluded_stablecoin("UUSDT") is True
+    assert ResilienceService.is_excluded_stablecoin("CUSTOMUSD") is True
+    assert ResilienceService.is_excluded_stablecoin("SOLUSDT") is False
 
-    async def fake_active_pairs(limit: int = 30, force_refresh: bool = False):
+    async def fake_active_pairs(limit: int = 60, force_refresh: bool = False):
         return [
             {"symbol": "BTCUSDT", "base": "BTC", "defaultPrice": "100.00"},
+            {"symbol": "USDCUSDT", "base": "USDC", "defaultPrice": "1.00"},
+            {"symbol": "RLUSDUSDT", "base": "RLUSD", "defaultPrice": "1.00"},
+            {"symbol": "UUSDT", "base": "U", "defaultPrice": "1.00"},
+            {"symbol": "USD1USDT", "base": "USD1", "defaultPrice": "1.00"},
+            {"symbol": "FAKEUSDUSDT", "base": "FAKEUSD", "defaultPrice": "1.00"},
             {"symbol": "SOLUSDT", "base": "SOL", "defaultPrice": "200.00"},
             {"symbol": "ETHUSDT", "base": "ETH", "defaultPrice": "300.00"},
-            {"symbol": "DOGEUSDT", "base": "DOGE", "defaultPrice": "0.20"},
         ]
 
     fetch_calls = []
 
+    def _build_daily_series(close_365_ago: float, close_30_ago: float, close_7_ago: float, close_1_ago: float, last_close: float, last_vol: float):
+        rows = []
+        for idx in range(370):
+            # idx 369 is today; -366 is idx 4; -31 is idx 339; -8 is idx 362; -2 is idx 368
+            c_val = 100.0
+            if idx == 4:
+                c_val = close_365_ago
+            elif idx == 339:
+                c_val = close_30_ago
+            elif idx == 362:
+                c_val = close_7_ago
+            elif idx == 368:
+                c_val = close_1_ago
+            elif idx == 369:
+                c_val = last_close
+            vol = last_vol if idx >= 368 else 10.0
+            rows.append([1700000000000 + idx * 86400000, c_val, c_val, c_val, c_val, vol])
+        return rows
+
     async def fake_rest_klines(norm_symbol: str, tf_ccxt: str, limit: int, end_time=None, last_error=None):
-        fetch_calls.append((norm_symbol, tf_ccxt))
+        fetch_calls.append((norm_symbol, tf_ccxt, limit))
         if norm_symbol == "BTCUSDT":
-            # BTC down -2.00% (100 -> 98)
-            return [
-                [1000, 100, 101, 99, 100.0, 10.0],
-                [2000, 100, 101, 99, 100.0, 10.0],
-                [3000, 100, 100, 97, 98.0, 12.0],
-            ], None
+            # 1d: -2% (100->98), 1w: -2%, 1m: -2%, 1y: +96% (50->98)
+            return _build_daily_series(50.0, 100.0, 100.0, 100.0, 98.0, 12.0), None
         if norm_symbol == "SOLUSDT":
-            # SOL up +3.00% (100 -> 103) => RS = +5.00, growing volume (25 vs 10 avg)
-            return [
-                [1000, 100, 101, 99, 100.0, 10.0],
-                [2000, 100, 101, 99, 100.0, 10.0],
-                [3000, 100, 101, 99, 100.0, 10.0],
-                [4000, 100, 104, 99, 103.0, 25.0],
-            ], None
-        if norm_symbol == "ETHUSDT":
-            # ETH down -5.00% (100 -> 95) => RS = -3.00, cooling volume
-            return [
-                [1000, 100, 101, 99, 100.0, 20.0],
-                [2000, 100, 101, 99, 100.0, 20.0],
-                [3000, 100, 101, 99, 100.0, 8.0],
-                [4000, 100, 100, 94, 95.0, 8.0],
-            ], None
-        # DOGE flat 0.00% => RS = +2.00
-        return [
-            [1000, 100, 101, 99, 100.0, 10.0],
-            [2000, 100, 101, 99, 100.0, 10.0],
-            [3000, 100, 101, 99, 100.0, 10.0],
-            [4000, 100, 101, 99, 100.0, 10.0],
-        ], None
+            # 1d/1w/1m: +3% (100->103) => RS +5.0%, 1y: +312% (25->103) => RS +216.0%, growing vol
+            return _build_daily_series(25.0, 100.0, 100.0, 100.0, 103.0, 30.0), None
+        # ETHUSDT: 1d/1w/1m: -5% (100->95) => RS -3.0%, 1y: +90% (50->95) => RS -6.0%
+        return _build_daily_series(50.0, 100.0, 100.0, 100.0, 95.0, 5.0), None
 
     monkeypatch.setattr(PairService, "get_active_pairs", fake_active_pairs)
     monkeypatch.setattr(MarketService, "_fetch_rest_klines_with_fallback", fake_rest_klines)
     app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(id=444777, first_name="QuantUser", role="USER")
+    prev_state = app.state.global_resilience_data
 
     try:
+        # 1. Background task populates app.state.global_resilience_data and NEVER fetches blacklisted stablecoins
+        await refresh_global_resilience_task(app)
+        fetched_symbols = {c[0] for c in fetch_calls}
+        assert fetched_symbols == {"BTCUSDT", "SOLUSDT", "ETHUSDT"}
+
+        # 2. Endpoint executes in O(1) with ZERO extra kline fetches and returns all 4 macro timeframes
+        pre_api_count = len(fetch_calls)
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            r_bad = await ac.get("/api/v1/market/resilience?timeframe=2m")
-            assert r_bad.status_code == 400
+            r = await ac.get("/api/v1/market/resilience")
+            assert r.status_code == 200
+            assert len(fetch_calls) == pre_api_count
+            body = r.json()
+            assert body["updatedAt"] is not None
+            assert set(body["timeframes"].keys()) == {"1d", "1w", "1m", "1y"}
 
-            r1 = await ac.get("/api/v1/market/resilience?timeframe=1h")
-            assert r1.status_code == 200
-            body1 = r1.json()
-            assert body1["cached"] is False
-            assert body1["btc"]["changePct"] == -2.0
-            assert [it["symbol"] for it in body1["items"]] == ["SOLUSDT", "DOGEUSDT", "ETHUSDT"]
-            assert body1["items"][0]["resilienceScore"] == 5.0
-            assert body1["items"][0]["volumeTrend"] == "GROWING"
-            assert body1["items"][1]["resilienceScore"] == 2.0
-            assert body1["items"][2]["resilienceScore"] == -3.0
-            assert body1["items"][2]["volumeTrend"] == "COOLING"
-            first_fetch_count = len(fetch_calls)
-            assert first_fetch_count == 4
+            tf_1d = body["timeframes"]["1d"]
+            assert tf_1d["btc"]["changePct"] == -2.0
+            assert [it["symbol"] for it in tf_1d["items"]] == ["SOLUSDT", "ETHUSDT"]
+            assert tf_1d["items"][0]["resilienceScore"] == 5.0
+            assert tf_1d["items"][0]["volumeTrend"] == "GROWING"
+            assert tf_1d["items"][1]["resilienceScore"] == -3.0
 
-            # Second request within 60s must hit in-memory cache with 0 new exchange calls
-            r2 = await ac.get("/api/v1/market/resilience?timeframe=1h")
-            assert r2.status_code == 200
-            assert r2.json()["cached"] is True
-            assert len(fetch_calls) == first_fetch_count
-
-            # Bounded LRU/TTL cache prevents unbounded memory growth
-            for idx in range(30):
-                ResilienceService._set_cached(f"tf_{idx}", {"ok": idx})
-            assert len(ResilienceService._cache) <= ResilienceService.MAX_CACHE_ENTRIES
+            tf_1y = body["timeframes"]["1y"]
+            assert tf_1y["btc"]["changePct"] == 96.0
+            assert tf_1y["items"][0]["symbol"] == "SOLUSDT"
+            assert tf_1y["items"][0]["resilienceScore"] == 216.0
     finally:
         app.dependency_overrides.pop(get_current_user, None)
-        ResilienceService.clear_cache()
+        app.state.global_resilience_data = prev_state

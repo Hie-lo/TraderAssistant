@@ -142,7 +142,7 @@ class MarketService:
                 "category": "linear",
                 "symbol": norm_symbol,
                 "interval": bybit_tf,
-                "limit": min(limit, 200),
+                "limit": min(limit, 500),
             }
             if end_time is not None:
                 bybit_params["end"] = int(end_time)

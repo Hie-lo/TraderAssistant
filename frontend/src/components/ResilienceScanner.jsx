@@ -3,11 +3,11 @@ import { ArrowRight, RefreshCw, TrendingUp, TrendingDown, Activity } from 'lucid
 import { api } from '../api/client';
 import { t } from '../locales';
 
-const TIMEFRAMES = [
-  { id: '15m', label: '15m' },
-  { id: '1h', label: '1h' },
-  { id: '4h', label: '4h' },
-  { id: '1d', label: '1d' },
+const MACRO_TIMEFRAMES = [
+  { id: '1d', label: () => t('resilience.tfLabels.1d') },
+  { id: '1w', label: () => t('resilience.tfLabels.1w') },
+  { id: '1m', label: () => t('resilience.tfLabels.1m') },
+  { id: '1y', label: () => t('resilience.tfLabels.1y') },
 ];
 
 const formatSignedPct = (val) => {
@@ -41,17 +41,17 @@ const VolumeBadge = ({ trend }) => {
 };
 
 export default function ResilienceScanner({ onSelectCoin, onBack }) {
-  const [timeframe, setTimeframe] = useState('1h');
-  const [data, setData] = useState(null);
+  const [timeframe, setTimeframe] = useState('1d');
+  const [globalData, setGlobalData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  const loadScanner = useCallback(async (tf) => {
+  const loadAllTimeframes = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await api.getResilienceScanner(tf);
-      setData(res);
+      const res = await api.getResilienceScanner();
+      setGlobalData(res);
     } catch (err) {
       setError(err?.message || t('errors.serverError', { status: err?.status || 503 }));
     } finally {
@@ -60,12 +60,15 @@ export default function ResilienceScanner({ onSelectCoin, onBack }) {
   }, []);
 
   useEffect(() => {
-    loadScanner(timeframe);
-  }, [timeframe, loadScanner]);
+    loadAllTimeframes();
+  }, [loadAllTimeframes]);
 
-  const btc = data?.btc;
-  const items = Array.isArray(data?.items) ? data.items : [];
+  // All 4 macro periods are cached in client state simultaneously for 0ms instant tab switches
+  const activeSnapshot = globalData?.timeframes?.[timeframe] || null;
+  const btc = activeSnapshot?.btc || null;
+  const items = Array.isArray(activeSnapshot?.items) ? activeSnapshot.items : [];
   const btcPositive = Number(btc?.changePct || 0) >= 0;
+  const activeTfLabel = t(`resilience.tfLabels.${timeframe}`);
 
   return (
     <div dir="rtl" className="flex-1 min-h-0 flex flex-col overflow-hidden bg-gray-900">
@@ -95,7 +98,7 @@ export default function ResilienceScanner({ onSelectCoin, onBack }) {
 
         <button
           type="button"
-          onClick={() => loadScanner(timeframe)}
+          onClick={loadAllTimeframes}
           disabled={loading}
           className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-gray-900 hover:bg-gray-800 border border-gray-700 text-[11px] font-bold text-gray-200 disabled:opacity-50 shrink-0"
         >
@@ -105,32 +108,32 @@ export default function ResilienceScanner({ onSelectCoin, onBack }) {
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-5 space-y-3.5 pb-6">
-        {/* Timeframe Selector Pills */}
+        {/* Macro Timeframe Toggle Pills (Instant Client-Side Switch, Zero Spinners) */}
         <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div dir="ltr" className="inline-flex items-center gap-1 bg-gray-950 p-1 rounded-xl border border-gray-800">
-            {TIMEFRAMES.map((tf) => {
+          <div className="inline-flex items-center gap-1 bg-gray-950 p-1 rounded-xl border border-gray-800 overflow-x-auto no-scrollbar max-w-full">
+            {MACRO_TIMEFRAMES.map((tf) => {
               const active = timeframe === tf.id;
               return (
                 <button
                   key={tf.id}
                   type="button"
                   onClick={() => setTimeframe(tf.id)}
-                  className={`px-3 py-1.5 rounded-lg font-mono text-xs font-extrabold transition-all ${
+                  className={`shrink-0 px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-extrabold transition-all duration-200 ${
                     active
                       ? 'bg-gradient-to-r from-amber-500 to-yellow-400 text-gray-950 shadow shadow-amber-500/25'
                       : 'text-gray-400 hover:text-white'
                   }`}
                 >
-                  {tf.label}
+                  {tf.label()}
                 </button>
               );
             })}
           </div>
 
-          {data && (
+          {globalData?.updatedAt && (
             <span className="text-[10px] px-2 py-1 rounded-lg bg-gray-950 border border-gray-800 text-gray-400">
-              {data.cached ? t('resilience.cachedBadge') : t('resilience.liveBadge')} •{' '}
-              <span dir="ltr" className="font-mono">{data.updatedAt}</span>
+              {t('resilience.cachedBadge')} •{' '}
+              <span dir="ltr" className="font-mono">{globalData.updatedAt}</span>
             </span>
           )}
         </div>
@@ -138,7 +141,7 @@ export default function ResilienceScanner({ onSelectCoin, onBack }) {
         {/* Top Benchmark Index Card (BTC) */}
         {btc && (
           <div
-            onClick={() => onSelectCoin?.('BTCUSDT', timeframe)}
+            onClick={() => onSelectCoin?.('BTCUSDT', '1d')}
             className="cursor-pointer rounded-2xl bg-gradient-to-l from-amber-950/40 via-gray-950 to-gray-950 border border-amber-500/40 p-3.5 sm:p-4 shadow-lg shadow-amber-500/5 hover:border-amber-400/70 transition-all"
           >
             <div className="flex items-center justify-between gap-2">
@@ -148,7 +151,7 @@ export default function ResilienceScanner({ onSelectCoin, onBack }) {
                 </div>
                 <div>
                   <span className="text-[10px] font-bold text-amber-300/90 block">
-                    {t('resilience.mainIndex')} ({timeframe})
+                    {t('resilience.mainIndex')} ({activeTfLabel})
                   </span>
                   <div dir="ltr" className="text-right font-mono text-sm sm:text-base font-extrabold text-white">
                     BTC / USDT
@@ -178,26 +181,35 @@ export default function ResilienceScanner({ onSelectCoin, onBack }) {
           </div>
         )}
 
-        {/* Loading / Error / List */}
-        {loading && !data ? (
+        {/* Initial Fetch Loading / Error / Instant Tab Content */}
+        {loading && !globalData ? (
           <div className="py-12 text-center space-y-3">
             <div className="w-9 h-9 mx-auto rounded-full border-4 border-amber-500/25 border-t-amber-400 animate-spin" />
             <p className="text-xs text-gray-400">{t('resilience.loading')}</p>
           </div>
-        ) : error ? (
+        ) : error && !globalData ? (
           <div className="bg-rose-500/10 border border-rose-500/30 rounded-2xl p-5 text-center space-y-3">
             <p className="text-xs text-rose-300 font-medium">{error}</p>
             <button
               type="button"
-              onClick={() => loadScanner(timeframe)}
+              onClick={loadAllTimeframes}
               className="px-4 py-2 rounded-xl bg-rose-600/80 hover:bg-rose-500 text-white text-xs font-bold"
             >
               {t('resilience.retry')}
             </button>
           </div>
         ) : items.length === 0 ? (
-          <div className="py-10 text-center text-xs text-gray-500">
-            {t('resilience.empty')}
+          <div className="py-10 text-center space-y-2">
+            <p className="text-xs text-gray-400">
+              {globalData?.updatedAt === null ? t('resilience.warmingUp') : t('resilience.empty')}
+            </p>
+            <button
+              type="button"
+              onClick={loadAllTimeframes}
+              className="px-4 py-1.5 rounded-xl bg-gray-800 hover:bg-gray-700 text-amber-300 text-xs font-bold"
+            >
+              {t('resilience.refresh')}
+            </button>
           </div>
         ) : (
           <div className="space-y-2">
@@ -213,7 +225,7 @@ export default function ResilienceScanner({ onSelectCoin, onBack }) {
                 <button
                   key={item.symbol}
                   type="button"
-                  onClick={() => onSelectCoin?.(item.symbol, timeframe)}
+                  onClick={() => onSelectCoin?.(item.symbol, '1d')}
                   className={`w-full text-right rounded-2xl p-3 border transition-all flex items-center justify-between gap-2.5 ${
                     isRsPositive
                       ? 'bg-gray-950/95 border-amber-500/25 hover:border-amber-400/60 hover:bg-amber-950/15'

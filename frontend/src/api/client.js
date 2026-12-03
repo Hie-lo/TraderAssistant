@@ -321,10 +321,7 @@ export const api = {
     return marketSymbolsPromise;
   },
 
-  getResilienceScanner: (timeframe = "1h") => {
-    const params = new URLSearchParams({ timeframe });
-    return request(`/api/v1/market/resilience?${params.toString()}`);
-  },
+  getResilienceScanner: () => request("/api/v1/market/resilience"),
 
   createTrade: (tradeData) =>
     request("/api/v1/trades", {

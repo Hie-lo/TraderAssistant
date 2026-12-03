@@ -4,7 +4,7 @@ import json
 import time
 from typing import Dict, Optional, Set, Tuple
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 
 from app.api.deps import get_current_user, require_vip_role, resolve_authoritative_role
 from app.core.access_control import AccessControl
@@ -257,11 +257,14 @@ async def get_market_symbols(
 
 @router.get("/resilience")
 async def get_btc_resilience_scanner(
-    timeframe: str = Query("1h"),
+    request: Request,
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
-    """Returns altcoins ranked by relative strength (Altcoin % - BTC %) using 60s in-memory TTL cache."""
-    return await ResilienceService.get_resilience_ranking(timeframe=timeframe)
+    """Returns pre-computed macro RS rankings (1d, 1w, 1m, 1y) from app.state in O(1) with zero math."""
+    snapshot = getattr(request.app.state, "global_resilience_data", None)
+    if snapshot is None:
+        return ResilienceService.empty_snapshot()
+    return snapshot
 
 
 @router.get("/klines")

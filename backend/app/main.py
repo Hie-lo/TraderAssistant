@@ -23,6 +23,7 @@ from app.database.seed import seed_initial_settings
 from app.models.base import Base
 from app.services.market_service import MarketService
 from app.services.alert_service import AlertService
+from app.services.resilience_service import ResilienceService
 from app.api.middlewares import GlobalErrorCatcherMiddleware
 from app.api.v1.router import api_v1_router
 from app.api.v1.trades import router as trades_router
@@ -72,6 +73,19 @@ async def periodic_alerts_check_task():
         logger.warning(f"Error during periodic alerts check: {e}")
 
 
+async def refresh_global_resilience_task(target_app: FastAPI):
+    """Recomputes macro BTC relative-strength rankings every 60 minutes without blocking the event loop."""
+    try:
+        snapshot = await ResilienceService.build_global_resilience_snapshot()
+        if snapshot:
+            target_app.state.global_resilience_data = snapshot
+            logger.info("Global resilience scanner snapshot updated in app.state.")
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning(f"Global resilience background task failed: {exc}")
+
+
 async def _run_bot():
     try:
         logger.info("Connecting to Telegram Bot API...")
@@ -95,8 +109,12 @@ async def _run_bot():
 async def lifespan(app: FastAPI):
     """Application lifespan: orchestrates DB schema, RAM caches, scheduler, and background bot polling."""
     global bot_polling_task
+    resilience_warmup_task = None
     logger.info("Initializing Trading Assistant backend...")
     logger.info(f"Loaded LLM Model from config: {settings.LLM_MODEL}")
+
+    if not getattr(app.state, "global_resilience_data", None):
+        app.state.global_resilience_data = ResilienceService.empty_snapshot()
 
     # 1. Create DB tables with retry loop in case PostgreSQL DNS/startup lags behind backend
     max_db_attempts = 5
@@ -129,7 +147,15 @@ async def lifespan(app: FastAPI):
     # 3. Setup and start APScheduler
     scheduler.add_job(periodic_alerts_check_task, "interval", seconds=30, id="price_alerts")
     scheduler.add_job(watchdog_task, "interval", minutes=2, id="system_watchdog")
+    scheduler.add_job(
+        refresh_global_resilience_task,
+        "interval",
+        minutes=60,
+        args=[app],
+        id="global_resilience_scanner",
+    )
     scheduler.start()
+    resilience_warmup_task = asyncio.create_task(refresh_global_resilience_task(app))
     logger.info("APScheduler background jobs started.")
 
     # 4. Setup Bot Handlers & Middlewares
@@ -151,6 +177,12 @@ async def lifespan(app: FastAPI):
 
     # Shutdown sequence
     logger.info("Initiating shutdown sequence...")
+    if resilience_warmup_task and not resilience_warmup_task.done():
+        resilience_warmup_task.cancel()
+        try:
+            await resilience_warmup_task
+        except asyncio.CancelledError:
+            pass
     if scheduler.running:
         scheduler.shutdown(wait=False)
 
@@ -197,6 +229,7 @@ app = FastAPI(
     redoc_url="/redoc" if _is_dev else None,
     openapi_url="/openapi.json" if _is_dev else None,
 )
+app.state.global_resilience_data = ResilienceService.empty_snapshot()
 
 
 @app.exception_handler(AppException)

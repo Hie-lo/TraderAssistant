@@ -1,90 +1,97 @@
-from collections import OrderedDict
 from datetime import datetime, timezone
 import asyncio
-import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
-from app.core.exceptions import AppException, BusinessValidationError
 from app.core.logger import logger
 from app.services.market_service import MarketService
 from app.services.pair_service import PairService, format_pair_price
 
-ALLOWED_RESILIENCE_TIMEFRAMES = ("15m", "1h", "4h", "1d")
+STABLECOINS = {
+    "USDT", "USDC", "DAI", "FDUSD", "TUSD", "USDD",
+    "RLUSD", "RWUSD", "USD1", "U", "USDE", "PYUSD",
+    "FRAX", "USDP", "EURT", "EURC",
+}
+
+MACRO_TIMEFRAMES: Dict[str, int] = {
+    "1d": 1,
+    "1w": 7,
+    "1m": 30,
+    "1y": 365,
+}
 
 
 class ResilienceService:
-    """Computes altcoin relative strength against BTC with bounded 60s in-memory TTL caching."""
+    """Computes macro-timeframe altcoin relative strength against BTC for background app.state snapshots."""
 
-    CACHE_TTL_SEC: int = 60
-    MAX_CACHE_ENTRIES: int = 16
-    SCAN_PAIR_LIMIT: int = 25
+    SCAN_PAIR_LIMIT: int = 30
+    PAIR_FETCH_POOL: int = 60
     MAX_CONCURRENT_FETCHES: int = 8
-
-    _cache: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()
-    _locks: Dict[str, asyncio.Lock] = {}
-
-    @classmethod
-    def _get_lock(cls, key: str) -> asyncio.Lock:
-        lock = cls._locks.get(key)
-        if lock is None:
-            # Guard lock map size so unexpected keys cannot accumulate
-            if len(cls._locks) >= cls.MAX_CACHE_ENTRIES:
-                cls._locks.clear()
-            lock = asyncio.Lock()
-            cls._locks[key] = lock
-        return lock
-
-    @classmethod
-    def clear_cache(cls) -> None:
-        cls._cache.clear()
-
-    @classmethod
-    def _get_cached(cls, timeframe: str) -> Optional[Dict[str, Any]]:
-        now = time.monotonic()
-        # Purge any expired entries eagerly to avoid retaining stale snapshots
-        expired = [k for k, (ts, _) in cls._cache.items() if now - ts >= cls.CACHE_TTL_SEC]
-        for k in expired:
-            cls._cache.pop(k, None)
-
-        entry = cls._cache.get(timeframe)
-        if not entry:
-            return None
-        cls._cache.move_to_end(timeframe)
-        _, payload = entry
-        return {**payload, "cached": True}
-
-    @classmethod
-    def _set_cached(cls, timeframe: str, payload: Dict[str, Any]) -> None:
-        now = time.monotonic()
-        cls._cache[timeframe] = (now, payload)
-        cls._cache.move_to_end(timeframe)
-        while len(cls._cache) > cls.MAX_CACHE_ENTRIES:
-            cls._cache.popitem(last=False)
+    DAILY_CANDLES_LIMIT: int = 370
 
     @staticmethod
-    def _compute_metrics_from_candles(candles: List[List[float]]) -> Optional[Dict[str, Any]]:
-        """Extracts price, timeframe % change, and volume trend ratio from ascending OHLCV rows."""
-        if not candles:
-            return None
-        ordered = sorted(candles, key=lambda c: int(c[0]))
-        last_close = float(ordered[-1][4])
-        last_open = float(ordered[-1][1])
-        if last_close <= 0:
+    def extract_base_asset(symbol: str) -> str:
+        norm = (symbol or "").strip().upper().replace(" / ", "").replace("/", "")
+        if norm.endswith("USDT"):
+            return norm[:-4]
+        return norm
+
+    @classmethod
+    def is_excluded_stablecoin(cls, symbol_or_base: str) -> bool:
+        """Excludes known stablecoins and any *USD pegged base asset before candle fetch/math."""
+        base = cls.extract_base_asset(symbol_or_base)
+        return not base or base in STABLECOINS or base.endswith("USD")
+
+    @classmethod
+    def empty_snapshot(cls) -> Dict[str, Any]:
+        return {
+            "updatedAt": None,
+            "timeframes": {
+                tf: {"timeframe": tf, "btc": None, "items": []}
+                for tf in MACRO_TIMEFRAMES
+            },
+        }
+
+    @staticmethod
+    def _compute_period_metrics(ordered_daily: List[List[float]], lookback_days: int) -> Optional[Dict[str, Any]]:
+        """Computes price, % change over lookback_days, and volume ratio from ascending daily OHLCV."""
+        if len(ordered_daily) < 2:
             return None
 
-        # Compare latest close against prior closed bar (fallback to bar open when < 2 bars)
-        ref_price = float(ordered[-2][4]) if len(ordered) >= 2 and float(ordered[-2][4]) > 0 else last_open
-        if ref_price <= 0:
-            return None
-        change_pct = ((last_close - ref_price) / ref_price) * 100.0
+        if lookback_days >= 365:
+            # Allow coins listed >= 180 days on 1y while keeping exact 365d window when available
+            if len(ordered_daily) >= 366:
+                ref_idx = -366
+            elif len(ordered_daily) >= 180:
+                ref_idx = 0
+            else:
+                return None
+        else:
+            if len(ordered_daily) <= lookback_days:
+                return None
+            ref_idx = -(lookback_days + 1)
 
-        # Volume trend: compare latest completed bar (or active bar if larger) vs prior bars average
-        volumes = [max(0.0, float(c[5])) for c in ordered]
-        if len(volumes) >= 4:
-            recent_vol = max(volumes[-1], volumes[-2])
-            baseline_vols = volumes[:-2]
-            avg_vol = sum(baseline_vols) / len(baseline_vols) if baseline_vols else 0.0
-            vol_ratio = (recent_vol / avg_vol) if avg_vol > 0 else 1.0
+        last_close = float(ordered_daily[-1][4])
+        ref_close = float(ordered_daily[ref_idx][4])
+        if last_close <= 0 or ref_close <= 0:
+            return None
+
+        change_pct = ((last_close - ref_close) / ref_close) * 100.0
+
+        volumes = [max(0.0, float(c[5])) for c in ordered_daily]
+        if lookback_days == 1:
+            if len(volumes) >= 8:
+                recent_vol = max(volumes[-1], volumes[-2])
+                baseline = volumes[-8:-2]
+                avg_vol = sum(baseline) / len(baseline) if baseline else 0.0
+                vol_ratio = (recent_vol / avg_vol) if avg_vol > 0 else 1.0
+            else:
+                vol_ratio = 1.0
+        elif len(volumes) >= lookback_days * 2:
+            recent_slice = volumes[-lookback_days:]
+            prev_slice = volumes[-(lookback_days * 2) : -lookback_days]
+            recent_avg = sum(recent_slice) / len(recent_slice)
+            prev_avg = sum(prev_slice) / len(prev_slice)
+            vol_ratio = (recent_avg / prev_avg) if prev_avg > 0 else 1.0
         else:
             vol_ratio = 1.0
 
@@ -105,67 +112,78 @@ class ResilienceService:
         }
 
     @classmethod
-    async def _fetch_pair_candles(cls, symbol: str, timeframe: str) -> Optional[List[List[float]]]:
+    async def _fetch_daily_candles(cls, symbol: str) -> Optional[List[List[float]]]:
         try:
             candles, _ = await MarketService._fetch_rest_klines_with_fallback(
                 norm_symbol=symbol,
-                tf_ccxt=timeframe,
-                limit=10,
+                tf_ccxt="1d",
+                limit=cls.DAILY_CANDLES_LIMIT,
                 end_time=None,
             )
-            return candles
+            if not candles:
+                return None
+            return sorted(candles, key=lambda c: int(c[0]))
         except Exception as exc:
-            logger.debug(f"Resilience klines fetch failed for {symbol} ({timeframe}): {exc}")
+            logger.debug(f"Resilience daily klines fetch failed for {symbol}: {exc}")
             return None
 
     @classmethod
-    async def get_resilience_ranking(cls, timeframe: str = "1h", force_refresh: bool = False) -> Dict[str, Any]:
-        tf = (timeframe or "1h").strip().lower()
-        if tf not in ALLOWED_RESILIENCE_TIMEFRAMES:
-            raise BusinessValidationError("تایم‌فریم انتخابی معتبر نیست (فقط 15m، 1h، 4h یا 1d).")
+    async def build_global_resilience_snapshot(cls) -> Optional[Dict[str, Any]]:
+        """
+        Fetches filtered non-stablecoin altcoins once (daily candles up to 370d)
+        and pre-computes RS rankings for all macro timeframes (1d, 1w, 1m, 1y).
+        """
+        active_pairs = await PairService.get_active_pairs(limit=cls.PAIR_FETCH_POOL)
+        candidate_pairs: List[Dict[str, Any]] = []
+        for p in active_pairs:
+            sym = str(p.get("symbol") or "").strip().upper()
+            if not sym or sym == "BTCUSDT":
+                continue
+            if cls.is_excluded_stablecoin(p.get("base") or sym):
+                continue
+            candidate_pairs.append(p)
+            if len(candidate_pairs) >= cls.SCAN_PAIR_LIMIT:
+                break
 
-        if not force_refresh:
-            cached = cls._get_cached(tf)
-            if cached is not None:
-                return cached
+        dir_names = {item["symbol"]: item.get("name", "") for item in PairService.get_market_directory()}
+        sem = asyncio.Semaphore(cls.MAX_CONCURRENT_FETCHES)
 
-        async with cls._get_lock(tf):
-            if not force_refresh:
-                cached = cls._get_cached(tf)
-                if cached is not None:
-                    return cached
+        async def _fetch_guarded(sym: str) -> tuple[str, Optional[List[List[float]]]]:
+            async with sem:
+                return sym, await cls._fetch_daily_candles(sym)
 
-            active_pairs = await PairService.get_active_pairs(limit=cls.SCAN_PAIR_LIMIT + 5)
-            candidate_pairs = [p for p in active_pairs if p.get("symbol") != "BTCUSDT"][: cls.SCAN_PAIR_LIMIT]
-            dir_names = {item["symbol"]: item.get("name", "") for item in PairService.get_market_directory()}
+        symbols_to_fetch = ["BTCUSDT"] + [str(p["symbol"]).strip().upper() for p in candidate_pairs]
+        results = await asyncio.gather(*(_fetch_guarded(s) for s in symbols_to_fetch))
+        candles_by_symbol = {sym: rows for sym, rows in results if rows}
 
-            sem = asyncio.Semaphore(cls.MAX_CONCURRENT_FETCHES)
+        btc_daily = candles_by_symbol.get("BTCUSDT")
+        if not btc_daily:
+            logger.warning("Global resilience snapshot skipped: BTCUSDT daily klines unavailable.")
+            return None
 
-            async def _fetch_guarded(sym: str) -> tuple[str, Optional[Dict[str, Any]]]:
-                async with sem:
-                    raw = await cls._fetch_pair_candles(sym, tf)
-                    return sym, cls._compute_metrics_from_candles(raw or [])
-
-            symbols_to_fetch = ["BTCUSDT"] + [p["symbol"] for p in candidate_pairs]
-            results = await asyncio.gather(*(_fetch_guarded(s) for s in symbols_to_fetch))
-            metrics_by_symbol = {sym: m for sym, m in results if m is not None}
-
-            btc_metrics = metrics_by_symbol.get("BTCUSDT")
+        timeframes_payload: Dict[str, Any] = {}
+        for tf_key, lookback_days in MACRO_TIMEFRAMES.items():
+            btc_metrics = cls._compute_period_metrics(btc_daily, lookback_days)
             if not btc_metrics:
-                raise AppException("دریافت داده‌های شاخص BTC از صرافی با خطا مواجه شد. لطفاً لحظاتی دیگر تلاش کنید.", status_code=503)
+                timeframes_payload[tf_key] = {"timeframe": tf_key, "btc": None, "items": []}
+                continue
 
             btc_change = btc_metrics["changePct"]
             items: List[Dict[str, Any]] = []
             for p in candidate_pairs:
-                sym = p["symbol"]
-                m = metrics_by_symbol.get(sym)
+                sym = str(p["symbol"]).strip().upper()
+                daily_rows = candles_by_symbol.get(sym)
+                if not daily_rows:
+                    continue
+                m = cls._compute_period_metrics(daily_rows, lookback_days)
                 if not m:
                     continue
+                base = cls.extract_base_asset(p.get("base") or sym)
                 rs_score = round(m["changePct"] - btc_change, 2)
                 items.append({
                     "symbol": sym,
-                    "base": p.get("base") or sym.replace("USDT", ""),
-                    "name": dir_names.get(sym) or p.get("base") or sym,
+                    "base": base,
+                    "name": dir_names.get(sym) or base,
                     "price": m["price"],
                     "priceStr": m["priceStr"],
                     "changePct": m["changePct"],
@@ -177,16 +195,13 @@ class ResilienceService:
                 })
 
             items.sort(key=lambda row: row["resilienceScore"], reverse=True)
-
-            payload: Dict[str, Any] = {
-                "timeframe": tf,
-                "cached": False,
-                "updatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
-                "btc": {
-                    "symbol": "BTCUSDT",
-                    **btc_metrics,
-                },
+            timeframes_payload[tf_key] = {
+                "timeframe": tf_key,
+                "btc": {"symbol": "BTCUSDT", **btc_metrics},
                 "items": items,
             }
-            cls._set_cached(tf, payload)
-            return payload
+
+        return {
+            "updatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+            "timeframes": timeframes_payload,
+        }
