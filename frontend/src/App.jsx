@@ -162,8 +162,18 @@ const App = () => {
   const [aiHistoryHasMore, setAiHistoryHasMore] = useState(false);
   const [loadingAiHistory, setLoadingAiHistory] = useState(false);
   const [calcSubTab, setCalcSubTab] = useState('position'); // 'position' | 'portfolio'
-  const [portfolioBuilderState, setPortfolioBuilderState] = useState({ totalCapital: '1000', items: [] });
-  const portfolioBuilderRef = useRef({ totalCapital: '1000', items: [] });
+  const [portfolioBuilderState, setPortfolioBuilderState] = useState({
+    editingPortfolioId: null,
+    editingPortfolioName: '',
+    totalCapital: '1000',
+    items: [],
+  });
+  const portfolioBuilderRef = useRef({
+    editingPortfolioId: null,
+    editingPortfolioName: '',
+    totalCapital: '1000',
+    items: [],
+  });
   const [savedPortfolios, setSavedPortfolios] = useState([]);
   const [loadingPortfolios, setLoadingPortfolios] = useState(false);
   const [selectedPortfolioDetail, setSelectedPortfolioDetail] = useState(null);
@@ -418,6 +428,47 @@ const App = () => {
     try {
       const detail = await api.getPortfolioDetail(portfolioId);
       setSelectedPortfolioDetail(detail);
+    } catch (err) {
+      setJournalErrorToast(err?.message || t('errors.serverError', { status: err?.status || 500 }));
+    } finally {
+      setLoadingPortfolioDetail(false);
+    }
+  };
+
+  const handleEditPortfolio = async (portfolioId) => {
+    setLoadingPortfolioDetail(true);
+    setJournalErrorToast(null);
+    try {
+      const detail = await api.getPortfolioDetail(portfolioId);
+      const rehydratedItems = (Array.isArray(detail.items) ? detail.items : []).map((it) => {
+        const normSym = String(it.symbol || '').trim().toUpperCase();
+        const dirMatch =
+          unifiedDirectorySymbols.find((p) => p.symbol === normSym) ||
+          buildDynamicPair(normSym, marketPricesRef.current[normSym] || String(it.targetEntryPrice || '1'));
+        const liveStr = String(marketPricesRef.current[normSym] || it.targetEntryPrice || '1');
+        return {
+          symbol: normSym,
+          base: dirMatch?.base || normSym.replace(/USDT$/, ''),
+          name: dirMatch?.name || dirMatch?.label || normSym,
+          icon: dirMatch?.icon || normSym.slice(0, 2),
+          color: dirMatch?.color || 'text-amber-400 bg-amber-500/10',
+          defaultPrice: liveStr,
+          targetPrice: String(it.targetEntryPrice ?? liveStr),
+          allocationPct: Number(it.allocationPercentage || 0),
+          status: it.status || 'PLANNED',
+          realizedEntryPrice: it.realizedEntryPrice ?? null,
+        };
+      });
+
+      updatePortfolioBuilderState({
+        editingPortfolioId: detail.id,
+        editingPortfolioName: detail.name || '',
+        totalCapital: String(detail.totalCapital ?? '1000'),
+        items: rehydratedItems,
+      });
+      setSelectedPortfolioDetail(null);
+      setCalcSubTab('portfolio');
+      setActiveTab('calculator');
     } catch (err) {
       setJournalErrorToast(err?.message || t('errors.serverError', { status: err?.status || 500 }));
     } finally {
@@ -708,6 +759,7 @@ const App = () => {
       buildDynamicPair(normSym, marketPricesRef.current[normSym] || '1');
 
     const rawPrice = parseFloat(marketPricesRef.current[normSym] || dirMatch?.defaultPrice || '0') || 0;
+    const priceStr = rawPrice > 0 ? String(rawPrice) : '1';
     const nextItems = equalizeAllocations([
       ...currentItems,
       {
@@ -716,7 +768,10 @@ const App = () => {
         name: dirMatch?.name || dirMatch?.label || normSym,
         icon: dirMatch?.icon || normSym.slice(0, 2),
         color: dirMatch?.color || 'text-amber-400 bg-amber-500/10',
-        defaultPrice: rawPrice > 0 ? String(rawPrice) : '1',
+        defaultPrice: priceStr,
+        targetPrice: priceStr,
+        status: 'PLANNED',
+        realizedEntryPrice: null,
       },
     ]);
 
@@ -1852,8 +1907,13 @@ const App = () => {
                 onAddCoin={addCoinToPortfolio}
                 symbols={unifiedDirectorySymbols}
                 marketPrices={marketPrices}
-                onPortfolioSaved={() => {
+                onPortfolioSaved={(saved, wasEditing) => {
                   loadSavedPortfolios();
+                  if (wasEditing && saved) {
+                    setSelectedPortfolioDetail(saved);
+                    setJournalSubTab('portfolios');
+                    setActiveTab('journal');
+                  }
                 }}
               />
             ) : (
@@ -2356,6 +2416,11 @@ const App = () => {
             portfolio={selectedPortfolioDetail}
             marketPrices={marketPrices}
             onBack={() => setSelectedPortfolioDetail(null)}
+            onEdit={handleEditPortfolio}
+            onPortfolioUpdated={(updated) => {
+              setSelectedPortfolioDetail(updated);
+              loadSavedPortfolios();
+            }}
           />
         ) : activeTab === 'journal' && !draftTrade && (
           <div className="p-3.5 sm:p-5 flex-1 min-h-0 overflow-y-auto overflow-x-hidden space-y-4 pb-6" onClick={() => setOpenStatusMenuId(null)}>
@@ -2463,30 +2528,55 @@ const App = () => {
                     <p className="text-[11px] text-gray-500">{t('journal.emptyPortfoliosDesc')}</p>
                   </div>
                 ) : (
-                  savedPortfolios.map((pf) => (
-                    <button
-                      key={pf.id}
-                      type="button"
-                      disabled={loadingPortfolioDetail}
-                      onClick={() => handleOpenPortfolioDetail(pf.id)}
-                      className="w-full text-right bg-gray-950 hover:bg-gray-900 border border-gray-800 hover:border-amber-500/40 rounded-2xl p-3.5 flex items-center justify-between gap-2 transition-all"
-                    >
-                      <div className="min-w-0">
-                        <span className="text-xs sm:text-sm font-extrabold text-amber-300 block truncate">
-                          {pf.name}
-                        </span>
-                        <span className="text-[10px] text-gray-400 block mt-0.5">
-                          <span dir="ltr" className="font-mono">{pf.createdAt}</span> • {pf.itemsCount} دارایی
-                        </span>
+                  savedPortfolios.map((pf) => {
+                    const statusBadge =
+                      pf.status === 'COMPLETED'
+                        ? { label: t('portfolioDetail.statusCompleted'), cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' }
+                        : pf.status === 'ACTIVE'
+                        ? { label: t('portfolioDetail.statusActive'), cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35' }
+                        : { label: t('portfolioDetail.statusPlanned'), cls: 'bg-gray-800 text-gray-300 border-gray-700' };
+                    return (
+                      <div
+                        key={pf.id}
+                        className="w-full bg-gray-950 hover:bg-gray-900 border border-gray-800 hover:border-amber-500/40 rounded-2xl p-3.5 flex items-center justify-between gap-2 transition-all"
+                      >
+                        <button
+                          type="button"
+                          disabled={loadingPortfolioDetail}
+                          onClick={() => handleOpenPortfolioDetail(pf.id)}
+                          className="flex-1 text-right min-w-0 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-xs sm:text-sm font-extrabold text-amber-300 truncate">
+                                {pf.name}
+                              </span>
+                              <span className={`px-1.5 py-0.5 rounded border text-[9px] font-bold ${statusBadge.cls}`}>
+                                {statusBadge.label}
+                              </span>
+                            </div>
+                            <span className="text-[10px] text-gray-400 block mt-0.5">
+                              <span dir="ltr" className="font-mono">{pf.createdAt}</span> • {pf.activeItemsCount ?? 0}/{pf.itemsCount} {t('portfolioDetail.statusActive')}
+                            </span>
+                          </div>
+                          <div className="text-left shrink-0">
+                            <span dir="ltr" className="font-mono text-xs sm:text-sm font-extrabold text-emerald-400 block">
+                              ${Number(pf.totalCapital || 0).toFixed(2)}
+                            </span>
+                            <span className="text-[9px] text-gray-500 block">مشاهده نمودار ←</span>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={loadingPortfolioDetail}
+                          onClick={() => handleEditPortfolio(pf.id)}
+                          className="shrink-0 px-2.5 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 text-[10px] font-bold"
+                        >
+                          {t('portfolioDetail.editPortfolio')}
+                        </button>
                       </div>
-                      <div className="text-left shrink-0">
-                        <span dir="ltr" className="font-mono text-xs sm:text-sm font-extrabold text-emerald-400 block">
-                          ${Number(pf.totalCapital || 0).toFixed(2)}
-                        </span>
-                        <span className="text-[9px] text-gray-500 block">مشاهده نمودار ←</span>
-                      </div>
-                    </button>
-                  ))
+                    );
+                  })
                 )}
               </div>
             ) : (

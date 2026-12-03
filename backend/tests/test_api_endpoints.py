@@ -1223,7 +1223,7 @@ async def test_resilience_scanner_macro_stablecoin_filter_and_o1_state(monkeypat
 
 @pytest.mark.asyncio
 async def test_portfolio_builder_crud_server_math_and_idor():
-    """Verify PortfolioTracker + PortfolioItem CRUD, 100% validation, exact server-side token calculation, and IDOR guard."""
+    """Verify PortfolioTracker + PortfolioItem PLANNED/ACTIVE lifecycle, PUT edit, PATCH activate, and IDOR guard."""
     from httpx import AsyncClient, ASGITransport
     from sqlalchemy import delete
     from app.main import app
@@ -1248,21 +1248,21 @@ async def test_portfolio_builder_crud_server_math_and_idor():
                 json={
                     "name": "Bad Portfolio",
                     "totalCapital": 1000,
-                    "items": [{"symbol": "BTCUSDT", "allocationPercentage": 60, "entryPrice": 50000}],
+                    "items": [{"symbol": "BTCUSDT", "allocationPercentage": 60, "targetEntryPrice": 50000}],
                 },
             )
             assert r_bad.status_code == 400
 
-            # 2. Create valid 3-coin portfolio -> server verifies USDT & exact token amounts
+            # 2. Create valid 3-coin PLANNED portfolio with custom targetEntryPrice
             r_ok = await ac.post(
                 "/api/v1/portfolios/",
                 json={
                     "name": "سبد آلت‌کوین",
                     "totalCapital": 1000,
                     "items": [
-                        {"symbol": "BTCUSDT", "allocationPercentage": 50.0, "entryPrice": 50000.0},
-                        {"symbol": "SOLUSDT", "allocationPercentage": 25.0, "entryPrice": 200.0},
-                        {"symbol": "ETHUSDT", "allocationPercentage": 25.0, "entryPrice": 2500.0},
+                        {"symbol": "BTCUSDT", "allocationPercentage": 50.0, "targetEntryPrice": 50000.0},
+                        {"symbol": "SOLUSDT", "allocationPercentage": 25.0, "targetEntryPrice": 200.0},
+                        {"symbol": "ETHUSDT", "allocationPercentage": 25.0, "targetEntryPrice": 2500.0},
                     ],
                 },
             )
@@ -1270,26 +1270,117 @@ async def test_portfolio_builder_crud_server_math_and_idor():
             created = r_ok.json()
             pf_id = created["id"]
             assert created["name"] == "سبد آلت‌کوین"
+            assert created["status"] == "PLANNED"
             assert created["totalCapital"] == 1000.0
             items_by_sym = {it["symbol"]: it for it in created["items"]}
+            assert items_by_sym["BTCUSDT"]["status"] == "PLANNED"
+            assert items_by_sym["BTCUSDT"]["realizedEntryPrice"] is None
+            assert items_by_sym["BTCUSDT"]["targetEntryPrice"] == 50000.0
             assert items_by_sym["BTCUSDT"]["allocatedUsdt"] == 500.0
             assert items_by_sym["BTCUSDT"]["tokenAmount"] == 0.01
             assert items_by_sym["SOLUSDT"]["allocatedUsdt"] == 250.0
             assert items_by_sym["SOLUSDT"]["tokenAmount"] == 1.25
 
-            # 3. List user portfolios + retrieve deep detail
+            # 3. Edit portfolio via PUT /api/v1/portfolios/{id}
+            r_put = await ac.put(
+                f"/api/v1/portfolios/{pf_id}",
+                json={
+                    "name": "سبد ویرایش شده",
+                    "totalCapital": 2000,
+                    "items": [
+                        {"symbol": "BTCUSDT", "allocationPercentage": 50.0, "targetEntryPrice": 40000.0},
+                        {"symbol": "ETHUSDT", "allocationPercentage": 50.0, "targetEntryPrice": 2000.0},
+                    ],
+                },
+            )
+            assert r_put.status_code == 200
+            updated = r_put.json()
+            assert updated["name"] == "سبد ویرایش شده"
+            assert updated["totalCapital"] == 2000.0
+            upd_map = {it["symbol"]: it for it in updated["items"]}
+            assert upd_map["BTCUSDT"]["allocatedUsdt"] == 1000.0
+            assert upd_map["BTCUSDT"]["tokenAmount"] == 0.025
+
+            # 4. Activate BTCUSDT via PATCH /api/v1/portfolios/items/{id}/activate
+            btc_item_id = upd_map["BTCUSDT"]["id"]
+            r_act1 = await ac.patch(
+                f"/api/v1/portfolios/items/{btc_item_id}/activate",
+                json={"realizedEntryPrice": 50000.0},
+            )
+            assert r_act1.status_code == 200
+            act1 = r_act1.json()
+            assert act1["status"] == "ACTIVE"
+            act1_map = {it["symbol"]: it for it in act1["items"]}
+            assert act1_map["BTCUSDT"]["status"] == "ACTIVE"
+            assert act1_map["BTCUSDT"]["realizedEntryPrice"] == 50000.0
+            assert act1_map["BTCUSDT"]["tokenAmount"] == 0.02
+            assert act1_map["ETHUSDT"]["status"] == "PLANNED"
+            assert act1_map["ETHUSDT"]["realizedEntryPrice"] is None
+
+            # 5. Rehydrate edit preserves ACTIVE BTCUSDT while modifying PLANNED ETHUSDT target
+            r_put_rehydrate = await ac.put(
+                f"/api/v1/portfolios/{pf_id}",
+                json={
+                    "name": "سبد ترکیبی",
+                    "totalCapital": 2000,
+                    "items": [
+                        {
+                            "symbol": "BTCUSDT",
+                            "allocationPercentage": 50.0,
+                            "targetEntryPrice": 40000.0,
+                            "status": "ACTIVE",
+                            "realizedEntryPrice": 50000.0,
+                        },
+                        {"symbol": "ETHUSDT", "allocationPercentage": 50.0, "targetEntryPrice": 1800.0},
+                    ],
+                },
+            )
+            assert r_put_rehydrate.status_code == 200
+            reh = r_put_rehydrate.json()
+            reh_map = {it["symbol"]: it for it in reh["items"]}
+            assert reh["status"] == "ACTIVE"
+            assert reh_map["BTCUSDT"]["status"] == "ACTIVE"
+            assert reh_map["BTCUSDT"]["realizedEntryPrice"] == 50000.0
+            assert reh_map["ETHUSDT"]["status"] == "PLANNED"
+            assert reh_map["ETHUSDT"]["targetEntryPrice"] == 1800.0
+
+            # 6. Activate remaining ETHUSDT -> portfolio transitions to COMPLETED
+            eth_item_id = reh_map["ETHUSDT"]["id"]
+            r_act2 = await ac.patch(
+                f"/api/v1/portfolios/items/{eth_item_id}/activate",
+                json={"realizedEntryPrice": 2000.0},
+            )
+            assert r_act2.status_code == 200
+            assert r_act2.json()["status"] == "COMPLETED"
+
+            # 7. List user portfolios + retrieve deep detail
             r_list = await ac.get("/api/v1/portfolios/")
             assert r_list.status_code == 200
-            assert any(p["id"] == pf_id and p["itemsCount"] == 3 for p in r_list.json())
+            assert any(p["id"] == pf_id and p["itemsCount"] == 2 and p["activeItemsCount"] == 2 for p in r_list.json())
 
             r_detail = await ac.get(f"/api/v1/portfolios/{pf_id}")
             assert r_detail.status_code == 200
-            assert len(r_detail.json()["items"]) == 3
+            assert len(r_detail.json()["items"]) == 2
 
-            # 4. IDOR guard blocks another user from viewing owner's portfolio
+            # 8. IDOR guard blocks another user from viewing, editing, or activating owner's portfolio/items
             app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(id=uid_other, first_name="Snooper", role="USER")
-            r_idor = await ac.get(f"/api/v1/portfolios/{pf_id}")
-            assert r_idor.status_code == 403
+            assert (await ac.get(f"/api/v1/portfolios/{pf_id}")).status_code == 403
+            assert (
+                await ac.put(
+                    f"/api/v1/portfolios/{pf_id}",
+                    json={
+                        "name": "Hijack",
+                        "totalCapital": 500,
+                        "items": [{"symbol": "BTCUSDT", "allocationPercentage": 100.0, "targetEntryPrice": 10000.0}],
+                    },
+                )
+            ).status_code == 403
+            assert (
+                await ac.patch(
+                    f"/api/v1/portfolios/items/{eth_item_id}/activate",
+                    json={"realizedEntryPrice": 1000.0},
+                )
+            ).status_code == 403
     finally:
         app.dependency_overrides.pop(get_current_user, None)
         async with AsyncSessionLocal() as session:

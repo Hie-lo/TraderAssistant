@@ -489,6 +489,18 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  updatePortfolio: (portfolioId, payload) =>
+    request(`/api/v1/portfolios/${portfolioId}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  activatePortfolioItem: (itemId, realizedEntryPrice) =>
+    request(`/api/v1/portfolios/items/${itemId}/activate`, {
+      method: "PATCH",
+      body: JSON.stringify({ realizedEntryPrice }),
+    }),
+
   getPortfolios: () => request("/api/v1/portfolios/"),
 
   getPortfolioDetail: (portfolioId) => request(`/api/v1/portfolios/${portfolioId}`),
