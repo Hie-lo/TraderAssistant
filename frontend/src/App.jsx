@@ -10,7 +10,7 @@ import AccordionHistoryItem from './components/AccordionHistoryItem';
 import SymbolDirectoryModal from './components/SymbolDirectoryModal';
 import ResilienceScanner from './components/ResilienceScanner';
 import BottomNav from './components/BottomNav';
-import PortfolioBuilder from './components/PortfolioBuilder';
+import PortfolioBuilder, { equalizeAllocations } from './components/PortfolioBuilder';
 import PortfolioDetailView from './components/PortfolioDetailView';
 import { t } from './locales';
 
@@ -163,6 +163,7 @@ const App = () => {
   const [loadingAiHistory, setLoadingAiHistory] = useState(false);
   const [calcSubTab, setCalcSubTab] = useState('position'); // 'position' | 'portfolio'
   const [portfolioBuilderState, setPortfolioBuilderState] = useState({ totalCapital: '1000', items: [] });
+  const portfolioBuilderRef = useRef({ totalCapital: '1000', items: [] });
   const [savedPortfolios, setSavedPortfolios] = useState([]);
   const [loadingPortfolios, setLoadingPortfolios] = useState(false);
   const [selectedPortfolioDetail, setSelectedPortfolioDetail] = useState(null);
@@ -676,6 +677,58 @@ const App = () => {
       }));
     return liveExtras.length > 0 ? [...baseList, ...liveExtras] : baseList;
   }, [directorySymbols, pairs]);
+
+  // --- Global Portfolio Builder State Updater + Duplicate-Proof Coin Adder ---
+  const updatePortfolioBuilderState = useCallback((updater) => {
+    const nextState =
+      typeof updater === 'function' ? updater(portfolioBuilderRef.current) : updater;
+    portfolioBuilderRef.current = nextState;
+    setPortfolioBuilderState(nextState);
+  }, []);
+
+  const addCoinToPortfolio = useCallback((symbolOrObj) => {
+    const rawSym = typeof symbolOrObj === 'string' ? symbolOrObj : symbolOrObj?.symbol;
+    const normSym = String(rawSym || '').trim().toUpperCase().replace(' / ', '').replace('/', '');
+    if (!normSym) {
+      return { added: false, message: t('portfolioBuilder.duplicateNotice') };
+    }
+
+    const currentItems = portfolioBuilderRef.current.items || [];
+    if (currentItems.some((it) => it.symbol === normSym)) {
+      return {
+        added: false,
+        symbol: normSym,
+        message: t('portfolioBuilder.duplicateNotice'),
+      };
+    }
+
+    const dirMatch =
+      (typeof symbolOrObj === 'object' && symbolOrObj) ||
+      unifiedDirectorySymbols.find((p) => p.symbol === normSym) ||
+      buildDynamicPair(normSym, marketPricesRef.current[normSym] || '1');
+
+    const rawPrice = parseFloat(marketPricesRef.current[normSym] || dirMatch?.defaultPrice || '0') || 0;
+    const nextItems = equalizeAllocations([
+      ...currentItems,
+      {
+        symbol: normSym,
+        base: dirMatch?.base || normSym.replace(/USDT$/, ''),
+        name: dirMatch?.name || dirMatch?.label || normSym,
+        icon: dirMatch?.icon || normSym.slice(0, 2),
+        color: dirMatch?.color || 'text-amber-400 bg-amber-500/10',
+        defaultPrice: rawPrice > 0 ? String(rawPrice) : '1',
+      },
+    ]);
+
+    const nextState = { ...portfolioBuilderRef.current, items: nextItems };
+    portfolioBuilderRef.current = nextState;
+    setPortfolioBuilderState(nextState);
+    return {
+      added: true,
+      symbol: normSym,
+      message: t('portfolioBuilder.addedFromChartSuccess', { symbol: normSym }),
+    };
+  }, [unifiedDirectorySymbols]);
 
   // --- Filtered General Strategies for Search Bar ---
   const filteredGeneralStrategies = useMemo(() => {
@@ -1795,7 +1848,8 @@ const App = () => {
             {calcSubTab === 'portfolio' ? (
               <PortfolioBuilder
                 state={portfolioBuilderState}
-                onChangeState={setPortfolioBuilderState}
+                onChangeState={updatePortfolioBuilderState}
+                onAddCoin={addCoinToPortfolio}
                 symbols={unifiedDirectorySymbols}
                 marketPrices={marketPrices}
                 onPortfolioSaved={() => {
@@ -3201,6 +3255,7 @@ const App = () => {
               onOpenVipModal={() => { setVipModalMode('vip'); setIsVipModalOpen(true); }}
               onOpenTokenCheckout={() => { setVipModalMode('tokens'); setIsVipModalOpen(true); }}
               onOpenResilience={() => setActiveTab('resilience')}
+              onAddToPortfolio={addCoinToPortfolio}
               onForceVipLock={() => {
                 setUserRole('USER');
                 setSubscriptionEndDate(null);

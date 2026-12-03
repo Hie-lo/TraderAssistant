@@ -15,6 +15,7 @@ import {
   Brain,
   Loader2,
   History,
+  Briefcase,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { chartStreamManager, normalizeCandlePayload } from '../services/ChartStreamManager';
@@ -236,6 +237,7 @@ const SuperchartView = ({
   onOpenVipModal,
   onOpenTokenCheckout,
   onOpenResilience,
+  onAddToPortfolio,
   onForceVipLock,
 }) => {
   const wrapperRef = useRef(null);
@@ -1026,13 +1028,24 @@ const SuperchartView = ({
     };
   }, []);
 
-  const showAiToast = useCallback((message) => {
-    setAiToast(message);
+  const showAiToast = useCallback((message, tone = 'warning') => {
+    const payload = typeof message === 'string' ? { text: message, tone } : message;
+    setAiToast(payload);
     if (aiToastTimerRef.current) window.clearTimeout(aiToastTimerRef.current);
     aiToastTimerRef.current = window.setTimeout(() => {
       setAiToast(null);
     }, 4500);
   }, []);
+
+  const handleQuickAddToPortfolio = () => {
+    if (typeof onAddToPortfolio !== 'function') return;
+    const result = onAddToPortfolio(activePairObj || symbol);
+    if (result?.added) {
+      showAiToast(result.message || t('portfolioBuilder.addedFromChartSuccess', { symbol }), 'success');
+    } else {
+      showAiToast(result?.message || t('portfolioBuilder.duplicateNotice'), 'warning');
+    }
+  };
 
   const isFreeRole = userRole === 'USER';
   const freeRemainingToday = Math.max(0, aiDailyFreeLimit - aiFreeUsesToday);
@@ -1275,6 +1288,18 @@ const SuperchartView = ({
             <ChevronDown size={12} className="text-gray-400" />
           </button>
 
+          {onAddToPortfolio && (
+            <button
+              type="button"
+              onClick={handleQuickAddToPortfolio}
+              title={t('superchart.addToPortfolio')}
+              className="flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-[10px] font-extrabold text-emerald-300 transition-colors active:scale-95"
+            >
+              <Briefcase size={11} />
+              <span>{t('superchart.addToPortfolio')}</span>
+            </button>
+          )}
+
           <div dir="ltr" className="flex items-center gap-0.5 bg-gray-900 p-0.5 rounded-lg border border-gray-800 overflow-x-auto">
             {TIMEFRAMES.map((tf) => (
               <button
@@ -1516,9 +1541,13 @@ const SuperchartView = ({
             <div
               dir="rtl"
               data-superchart-ui="true"
-              className="absolute bottom-3 left-1/2 -translate-x-1/2 z-40 max-w-xs w-[90%] px-3 py-2 rounded-xl bg-gray-950/95 border border-amber-500/50 text-[11px] text-amber-200 shadow-2xl flex items-center justify-between gap-2 backdrop-blur-md"
+              className={`absolute bottom-3 left-1/2 -translate-x-1/2 z-40 max-w-xs w-[90%] px-3 py-2 rounded-xl bg-gray-950/95 border text-[11px] shadow-2xl flex items-center justify-between gap-2 backdrop-blur-md ${
+                aiToast.tone === 'success'
+                  ? 'border-emerald-400/60 text-emerald-200'
+                  : 'border-amber-500/50 text-amber-200'
+              }`}
             >
-              <span className="leading-relaxed">{aiToast}</span>
+              <span className="leading-relaxed">{typeof aiToast === 'string' ? aiToast : aiToast.text}</span>
               <button
                 type="button"
                 onClick={() => setAiToast(null)}

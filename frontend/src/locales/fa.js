@@ -35,7 +35,8 @@ const fa = {
     confirmSave: 'تایید و ذخیره نهایی',
     cancel: 'انصراف',
     saveSuccess: 'سبد با موفقیت در ژورنال ذخیره شد!',
-    duplicateNotice: 'این ارز هم‌اکنون در سبد شما وجود دارد.',
+    duplicateNotice: 'این ارز قبلاً به سبد اضافه شده است.',
+    addedFromChartSuccess: '{symbol} با موفقیت به سبدساز اضافه شد.',
     totalAllocationLabel: 'مجموع تخصیص',
     allocatedUsdtLabel: 'مبلغ دلاری',
     tokenAmountLabel: 'تعداد توکن',
@@ -79,6 +80,7 @@ const fa = {
     recentDrawerSubtitle: '۳ تحلیل اخیر ثبت‌شده برای این نماد',
     recentDrawerEmpty: 'هنوز تحلیلی برای {symbol} ثبت نشده است.',
     loadingHistory: 'در حال بارگذاری تاریخچه...',
+    addToPortfolio: '+ افزودن به سبد',
   },
   vip: {
     aiTokensBadge: 'توکن AI: {count}',

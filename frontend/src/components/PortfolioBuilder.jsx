@@ -90,6 +90,7 @@ const formatTokenQty = (qty) => {
 export default function PortfolioBuilder({
   state,
   onChangeState,
+  onAddCoin,
   symbols = [],
   marketPrices = {},
   onPortfolioSaved,
@@ -109,18 +110,29 @@ export default function PortfolioBuilder({
 
   const handleAddCoin = (symObj) => {
     if (!symObj?.symbol) return;
-    if (items.some((it) => it.symbol === symObj.symbol)) {
+    if (typeof onAddCoin === 'function') {
+      const res = onAddCoin(symObj);
+      if (!res?.added) {
+        setFeedback({ type: 'error', msg: res?.message || t('portfolioBuilder.duplicateNotice') });
+      } else {
+        setFeedback(null);
+      }
+      return;
+    }
+
+    const normSym = String(symObj.symbol).trim().toUpperCase().replace(' / ', '').replace('/', '');
+    if (items.some((it) => it.symbol === normSym)) {
       setFeedback({ type: 'error', msg: t('portfolioBuilder.duplicateNotice') });
       return;
     }
-    const rawPrice = parseFloat(marketPrices[symObj.symbol] || symObj.defaultPrice || '0') || 0;
+    const rawPrice = parseFloat(marketPrices[normSym] || symObj.defaultPrice || '0') || 0;
     const nextList = equalizeAllocations([
       ...items,
       {
-        symbol: symObj.symbol,
-        base: symObj.base || symObj.symbol.replace(/USDT$/, ''),
-        name: symObj.name || symObj.label || symObj.symbol,
-        icon: symObj.icon || symObj.symbol.slice(0, 2),
+        symbol: normSym,
+        base: symObj.base || normSym.replace(/USDT$/, ''),
+        name: symObj.name || symObj.label || normSym,
+        icon: symObj.icon || normSym.slice(0, 2),
         color: symObj.color || 'text-amber-400 bg-amber-500/10',
         defaultPrice: rawPrice > 0 ? String(rawPrice) : '1',
       },
