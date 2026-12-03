@@ -8,6 +8,7 @@ import SuperchartView from './components/SuperchartView';
 import TermsOfServiceModal from './components/TermsOfServiceModal';
 import AccordionHistoryItem from './components/AccordionHistoryItem';
 import SymbolDirectoryModal from './components/SymbolDirectoryModal';
+import ResilienceScanner from './components/ResilienceScanner';
 import { t } from './locales';
 
 const FALLBACK_PAIRS = [
@@ -159,6 +160,7 @@ const App = () => {
   const [loadingAiHistory, setLoadingAiHistory] = useState(false);
   const [adminSlotMode, setAdminSlotMode] = useState('admin');
   const [isAdminDrawerOpen, setIsAdminDrawerOpen] = useState(false);
+  const [superchartTimeframe, setSuperchartTimeframe] = useState('15m');
   const [isRegeneratingChart, setIsRegeneratingChart] = useState(false);
   const [channelTemplate, setChannelTemplate] = useState('');
   const [channelIdInput, setChannelIdInput] = useState('');
@@ -1602,6 +1604,30 @@ const App = () => {
               </div>
             </div>
 
+            {/* BTC Resilience Scanner Quick Access Card */}
+            <div
+              onClick={() => setActiveTab('resilience')}
+              className="bg-gradient-to-l from-amber-950/35 via-gray-950 to-gray-950 border border-amber-500/35 rounded-2xl p-3 sm:p-4 flex items-center justify-between gap-2 cursor-pointer hover:border-amber-400/60 transition-all"
+            >
+              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-300 font-extrabold text-xs shrink-0">
+                  RS
+                </div>
+                <div className="min-w-0">
+                  <span className="text-xs sm:text-sm font-extrabold text-amber-300 block truncate">
+                    {t('resilience.title')}
+                  </span>
+                  <span className="text-[10px] sm:text-xs text-gray-400 block truncate">
+                    {t('resilience.homeCardDesc')}
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center gap-1 text-[10px] sm:text-xs text-amber-300 font-bold shrink-0">
+                <span>{t('resilience.homeCardCta')}</span>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="15 18 9 12 15 6"/></svg>
+              </div>
+            </div>
+
             {/* Active Strategy Spotlight */}
             <div
               onClick={() => setActiveTab('portfolio')}
@@ -2983,13 +3009,32 @@ const App = () => {
           />
         )}
 
-        {/* ==================== TAB 4B: INTERACTIVE SUPERCHART (STRICT VIP/ADMIN GATE) ==================== */}
+        {/* ==================== TAB 4B: BTC RESILIENCE SCANNER ==================== */}
+        {activeTab === 'resilience' && (
+          <ResilienceScanner
+            onBack={() => setActiveTab('home')}
+            onSelectCoin={(sym, tf) => {
+              const matched = unifiedDirectorySymbols.find((p) => p.symbol === sym);
+              if (matched) {
+                setSelectedPair(matched);
+              } else {
+                setSelectedPair(buildDynamicPair(sym, marketPricesRef.current[sym] || '0.00'));
+              }
+              if (tf) setSuperchartTimeframe(tf);
+              if (userRole === 'ADMIN') setAdminSlotMode('superchart');
+              setActiveTab('superchart');
+            }}
+          />
+        )}
+
+        {/* ==================== TAB 4C: INTERACTIVE SUPERCHART (STRICT VIP/ADMIN GATE) ==================== */}
         {activeTab === 'superchart' && (
           bootstrapLoaded && (userRole === 'VIP' || userRole === 'ADMIN') ? (
             <SuperchartView
               pairs={unifiedDirectorySymbols}
               marketPrices={marketPrices}
               initialSymbol={selectedPair?.symbol || 'BTCUSDT'}
+              initialTimeframe={superchartTimeframe}
               userRole={userRole}
               initialAiFreeUsesToday={aiFreeUsesToday}
               initialAiDailyFreeLimit={aiDailyFreeLimit}
@@ -3001,6 +3046,7 @@ const App = () => {
               }}
               onOpenVipModal={() => { setVipModalMode('vip'); setIsVipModalOpen(true); }}
               onOpenTokenCheckout={() => { setVipModalMode('tokens'); setIsVipModalOpen(true); }}
+              onOpenResilience={() => setActiveTab('resilience')}
               onForceVipLock={() => {
                 setUserRole('USER');
                 setSubscriptionEndDate(null);

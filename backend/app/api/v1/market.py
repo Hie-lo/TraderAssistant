@@ -27,6 +27,7 @@ from app.core.security import (
 from app.database.session import AsyncSessionLocal
 from app.services.market_service import MarketService
 from app.services.pair_service import PairService
+from app.services.resilience_service import ResilienceService
 
 router = APIRouter(prefix="/market", tags=["Market"])
 
@@ -252,6 +253,15 @@ async def get_market_symbols(
 ):
     """Returns the structured multi-market symbol directory for instant client-side caching & search."""
     return {"symbols": PairService.get_market_directory()}
+
+
+@router.get("/resilience")
+async def get_btc_resilience_scanner(
+    timeframe: str = Query("1h"),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Returns altcoins ranked by relative strength (Altcoin % - BTC %) using 60s in-memory TTL cache."""
+    return await ResilienceService.get_resilience_ranking(timeframe=timeframe)
 
 
 @router.get("/klines")

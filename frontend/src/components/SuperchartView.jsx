@@ -227,6 +227,7 @@ const SuperchartView = ({
   pairs = [],
   marketPrices = {},
   initialSymbol = 'BTCUSDT',
+  initialTimeframe = '15m',
   userRole = 'USER',
   initialAiFreeUsesToday = 0,
   initialAiDailyFreeLimit = 5,
@@ -234,6 +235,7 @@ const SuperchartView = ({
   onAiBalanceChange,
   onOpenVipModal,
   onOpenTokenCheckout,
+  onOpenResilience,
   onForceVipLock,
 }) => {
   const wrapperRef = useRef(null);
@@ -245,7 +247,15 @@ const SuperchartView = ({
 
   const [isChartReady, setIsChartReady] = useState(false);
   const [symbol, setSymbol] = useState(initialSymbol || 'BTCUSDT');
-  const [timeframe, setTimeframe] = useState('15m');
+  const [timeframe, setTimeframe] = useState(initialTimeframe || '15m');
+
+  useEffect(() => {
+    if (initialSymbol) setSymbol(initialSymbol);
+  }, [initialSymbol]);
+
+  useEffect(() => {
+    if (initialTimeframe) setTimeframe(initialTimeframe);
+  }, [initialTimeframe]);
   const [activeTool, setActiveTool] = useState(null);
   const [selectedOverlay, setSelectedOverlay] = useState(null); // { id, color, paneId }
   const [dragHandlePos, setDragHandlePos] = useState(null); // { x, y }
@@ -1290,6 +1300,17 @@ const SuperchartView = ({
             <SlidersHorizontal size={12} />
             <span>اندیکاتورها ({activeIndicators.length})</span>
           </button>
+
+          {onOpenResilience && (
+            <button
+              type="button"
+              onClick={onOpenResilience}
+              title={t('resilience.title')}
+              className="flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-[10px] font-extrabold text-amber-300 transition-colors"
+            >
+              <span>RS</span>
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">

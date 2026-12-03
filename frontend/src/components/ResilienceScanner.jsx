@@ -1,0 +1,278 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { ArrowRight, RefreshCw, TrendingUp, TrendingDown, Activity } from 'lucide-react';
+import { api } from '../api/client';
+import { t } from '../locales';
+
+const TIMEFRAMES = [
+  { id: '15m', label: '15m' },
+  { id: '1h', label: '1h' },
+  { id: '4h', label: '4h' },
+  { id: '1d', label: '1d' },
+];
+
+const formatSignedPct = (val) => {
+  const num = Number(val || 0);
+  const sign = num > 0 ? '+' : '';
+  return `${sign}${num.toFixed(2)}%`;
+};
+
+const VolumeBadge = ({ trend }) => {
+  if (trend === 'GROWING') {
+    return (
+      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/35 text-[9px] font-bold text-amber-300">
+        <TrendingUp size={10} />
+        {t('resilience.volumeGrowing')}
+      </span>
+    );
+  }
+  if (trend === 'COOLING') {
+    return (
+      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/10 border border-rose-500/25 text-[9px] font-bold text-rose-300/90">
+        <TrendingDown size={10} />
+        {t('resilience.volumeCooling')}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-gray-800 border border-gray-700 text-[9px] font-medium text-gray-400">
+      {t('resilience.volumeNeutral')}
+    </span>
+  );
+};
+
+export default function ResilienceScanner({ onSelectCoin, onBack }) {
+  const [timeframe, setTimeframe] = useState('1h');
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  const loadScanner = useCallback(async (tf) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await api.getResilienceScanner(tf);
+      setData(res);
+    } catch (err) {
+      setError(err?.message || t('errors.serverError', { status: err?.status || 503 }));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadScanner(timeframe);
+  }, [timeframe, loadScanner]);
+
+  const btc = data?.btc;
+  const items = Array.isArray(data?.items) ? data.items : [];
+  const btcPositive = Number(btc?.changePct || 0) >= 0;
+
+  return (
+    <div dir="rtl" className="flex-1 min-h-0 flex flex-col overflow-hidden bg-gray-900">
+      {/* Header */}
+      <div className="shrink-0 px-3.5 sm:px-5 py-3 bg-gray-950/95 border-b border-gray-800 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="w-8 h-8 rounded-xl bg-gray-900 hover:bg-gray-800 border border-gray-700/80 text-gray-300 flex items-center justify-center shrink-0"
+              title={t('resilience.back')}
+            >
+              <ArrowRight size={15} />
+            </button>
+          )}
+          <div className="min-w-0">
+            <h1 className="text-sm sm:text-base font-extrabold text-amber-300 flex items-center gap-1.5 truncate">
+              <Activity size={16} className="text-amber-400 shrink-0" />
+              <span>{t('resilience.title')}</span>
+            </h1>
+            <p className="text-[10px] sm:text-xs text-gray-400 truncate">
+              {t('resilience.subtitle')}
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => loadScanner(timeframe)}
+          disabled={loading}
+          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-gray-900 hover:bg-gray-800 border border-gray-700 text-[11px] font-bold text-gray-200 disabled:opacity-50 shrink-0"
+        >
+          <RefreshCw size={12} className={loading ? 'animate-spin text-amber-400' : ''} />
+          <span>{t('resilience.refresh')}</span>
+        </button>
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-5 space-y-3.5 pb-6">
+        {/* Timeframe Selector Pills */}
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div dir="ltr" className="inline-flex items-center gap-1 bg-gray-950 p-1 rounded-xl border border-gray-800">
+            {TIMEFRAMES.map((tf) => {
+              const active = timeframe === tf.id;
+              return (
+                <button
+                  key={tf.id}
+                  type="button"
+                  onClick={() => setTimeframe(tf.id)}
+                  className={`px-3 py-1.5 rounded-lg font-mono text-xs font-extrabold transition-all ${
+                    active
+                      ? 'bg-gradient-to-r from-amber-500 to-yellow-400 text-gray-950 shadow shadow-amber-500/25'
+                      : 'text-gray-400 hover:text-white'
+                  }`}
+                >
+                  {tf.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {data && (
+            <span className="text-[10px] px-2 py-1 rounded-lg bg-gray-950 border border-gray-800 text-gray-400">
+              {data.cached ? t('resilience.cachedBadge') : t('resilience.liveBadge')} •{' '}
+              <span dir="ltr" className="font-mono">{data.updatedAt}</span>
+            </span>
+          )}
+        </div>
+
+        {/* Top Benchmark Index Card (BTC) */}
+        {btc && (
+          <div
+            onClick={() => onSelectCoin?.('BTCUSDT', timeframe)}
+            className="cursor-pointer rounded-2xl bg-gradient-to-l from-amber-950/40 via-gray-950 to-gray-950 border border-amber-500/40 p-3.5 sm:p-4 shadow-lg shadow-amber-500/5 hover:border-amber-400/70 transition-all"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-300 font-extrabold text-base shrink-0">
+                  ₿
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold text-amber-300/90 block">
+                    {t('resilience.mainIndex')} ({timeframe})
+                  </span>
+                  <div dir="ltr" className="text-right font-mono text-sm sm:text-base font-extrabold text-white">
+                    BTC / USDT
+                  </div>
+                </div>
+              </div>
+
+              <div className="text-left space-y-1">
+                <div dir="ltr" className="font-mono text-sm sm:text-base font-extrabold text-white">
+                  ${btc.priceStr}
+                </div>
+                <div className="flex items-center justify-end gap-1.5">
+                  <VolumeBadge trend={btc.volumeTrend} />
+                  <span
+                    dir="ltr"
+                    className={`px-2 py-0.5 rounded-lg font-mono text-xs font-extrabold border ${
+                      btcPositive
+                        ? 'bg-amber-500/15 text-amber-300 border-amber-400/40'
+                        : 'bg-rose-500/15 text-rose-400 border-rose-500/35'
+                    }`}
+                  >
+                    {formatSignedPct(btc.changePct)}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Loading / Error / List */}
+        {loading && !data ? (
+          <div className="py-12 text-center space-y-3">
+            <div className="w-9 h-9 mx-auto rounded-full border-4 border-amber-500/25 border-t-amber-400 animate-spin" />
+            <p className="text-xs text-gray-400">{t('resilience.loading')}</p>
+          </div>
+        ) : error ? (
+          <div className="bg-rose-500/10 border border-rose-500/30 rounded-2xl p-5 text-center space-y-3">
+            <p className="text-xs text-rose-300 font-medium">{error}</p>
+            <button
+              type="button"
+              onClick={() => loadScanner(timeframe)}
+              className="px-4 py-2 rounded-xl bg-rose-600/80 hover:bg-rose-500 text-white text-xs font-bold"
+            >
+              {t('resilience.retry')}
+            </button>
+          </div>
+        ) : items.length === 0 ? (
+          <div className="py-10 text-center text-xs text-gray-500">
+            {t('resilience.empty')}
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between px-1 text-[10px] text-gray-400">
+              <span>{t('resilience.tapToOpenChart')}</span>
+              <span>{items.length} نماد</span>
+            </div>
+
+            {items.map((item, idx) => {
+              const isRsPositive = Number(item.resilienceScore) > 0;
+              const isChangePositive = Number(item.changePct) >= 0;
+              return (
+                <button
+                  key={item.symbol}
+                  type="button"
+                  onClick={() => onSelectCoin?.(item.symbol, timeframe)}
+                  className={`w-full text-right rounded-2xl p-3 border transition-all flex items-center justify-between gap-2.5 ${
+                    isRsPositive
+                      ? 'bg-gray-950/95 border-amber-500/25 hover:border-amber-400/60 hover:bg-amber-950/15'
+                      : 'bg-gray-950/85 border-gray-800 hover:border-rose-500/40 hover:bg-rose-950/10'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-6 text-center font-mono text-[11px] font-bold text-gray-500 shrink-0">
+                      #{idx + 1}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span dir="ltr" className="font-mono text-xs sm:text-sm font-extrabold text-white">
+                          {item.base}/USDT
+                        </span>
+                        <VolumeBadge trend={item.volumeTrend} />
+                      </div>
+                      <div className="flex items-center gap-2 mt-0.5 text-[10px] text-gray-400">
+                        <span className="truncate max-w-[110px]">{item.name}</span>
+                        <span dir="ltr" className="font-mono text-gray-300">${item.priceStr}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Both Raw Change % AND Resilience Score (RS) with Gold/Red VIP theme */}
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div className="text-left">
+                      <span className="block text-[9px] text-gray-500">{t('resilience.changePct')}</span>
+                      <span
+                        dir="ltr"
+                        className={`font-mono text-[11px] font-bold ${
+                          isChangePositive ? 'text-amber-300' : 'text-rose-400'
+                        }`}
+                      >
+                        {formatSignedPct(item.changePct)}
+                      </span>
+                    </div>
+
+                    <div
+                      className={`min-w-[78px] px-2.5 py-1.5 rounded-xl border text-center ${
+                        isRsPositive
+                          ? 'bg-gradient-to-b from-amber-500/20 to-yellow-500/10 border-amber-400/50 text-amber-300 shadow-sm shadow-amber-500/15'
+                          : 'bg-rose-500/15 border-rose-500/35 text-rose-400'
+                      }`}
+                    >
+                      <span className="block text-[8px] font-bold opacity-85">
+                        {t('resilience.rsScore')}
+                      </span>
+                      <span dir="ltr" className="font-mono text-xs font-extrabold block">
+                        {formatSignedPct(item.resilienceScore)}
+                      </span>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
