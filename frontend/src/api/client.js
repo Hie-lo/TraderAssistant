@@ -9,6 +9,9 @@ let accessToken = null;
 let tokenExpiresAt = 0;
 let tokenRequestPromise = null;
 let forbiddenHandler = null;
+let unauthorizedHandler = null;
+let isSessionExpired = false;
+let hasHandledSessionExpired = false;
 let marketSymbolsCache = null;
 let marketSymbolsPromise = null;
 
@@ -118,7 +121,74 @@ const clearSessionToken = () => {
   tokenExpiresAt = 0;
 };
 
+const createSessionExpiredError = (detail) => {
+  const err = new Error(detail || t("errors.sessionExpired"));
+  err.status = 401;
+  err.isSessionExpired = true;
+  return err;
+};
+
+const clearCachedSessionState = () => {
+  clearSessionToken();
+  marketSymbolsCache = null;
+  marketSymbolsPromise = null;
+  if (typeof window !== "undefined") {
+    try {
+      window.sessionStorage?.removeItem(INIT_DATA_CACHE_KEY);
+      window.sessionStorage?.removeItem("__telegram__initParams");
+    } catch (e) {
+      // Ignore storage access errors
+    }
+  }
+};
+
+const handleSessionExpired = (detail = t("errors.sessionExpired")) => {
+  isSessionExpired = true;
+  clearCachedSessionState();
+
+  const message = t("errors.sessionExpired");
+  if (!hasHandledSessionExpired) {
+    hasHandledSessionExpired = true;
+    if (typeof unauthorizedHandler === "function") {
+      try {
+        unauthorizedHandler(message);
+      } catch (e) {
+        // Ignore UI callback errors
+      }
+    }
+
+    const tgWebApp = typeof window !== "undefined" ? window.Telegram?.WebApp : null;
+    if (tgWebApp) {
+      const closeWebApp = () => {
+        if (typeof tgWebApp.close === "function") {
+          try {
+            tgWebApp.close();
+          } catch (e) {
+            // Ignore close failures outside Telegram WebView
+          }
+        }
+      };
+
+      if (typeof tgWebApp.showAlert === "function") {
+        try {
+          tgWebApp.showAlert(message, closeWebApp);
+        } catch (e) {
+          closeWebApp();
+        }
+      } else {
+        closeWebApp();
+      }
+    }
+  }
+
+  return createSessionExpiredError(detail || message);
+};
+
 const ensureAccessToken = async (forceRefresh = false) => {
+  // Circuit breaker: halt all further backend auth calls once initData fails with 401
+  if (isSessionExpired) {
+    throw createSessionExpiredError();
+  }
   if (!forceRefresh && accessToken && Date.now() < tokenExpiresAt) {
     return accessToken;
   }
@@ -137,19 +207,15 @@ const ensureAccessToken = async (forceRefresh = false) => {
       body: JSON.stringify({ initData }),
     });
     if (!res.ok) {
-      if (res.status === 401 && typeof window !== "undefined") {
-        try {
-          window.sessionStorage?.removeItem(INIT_DATA_CACHE_KEY);
-        } catch (e) {
-          // Ignore storage errors
-        }
-      }
       let detail = t("errors.authError", { status: res.status });
       try {
         const errJson = await res.json();
         detail = errJson.detail || errJson.message || detail;
       } catch (e) {
         // Non-JSON response
+      }
+      if (res.status === 401) {
+        throw handleSessionExpired(detail);
       }
       const err = new Error(detail);
       err.status = res.status;
@@ -224,6 +290,30 @@ const extractErrorDetail = async (response) => {
   return errorDetail;
 };
 
+const interceptResponse = async (response, endpoint, hasRetriedAuth, retryFn) => {
+  if (response.status === 401) {
+    if (!hasRetriedAuth && !isSessionExpired) {
+      clearSessionToken();
+      await ensureAccessToken(true);
+      return { retried: true, value: await retryFn() };
+    }
+    const errorDetail = await extractErrorDetail(response);
+    throw handleSessionExpired(errorDetail);
+  }
+
+  if (!response.ok) {
+    const errorDetail = await extractErrorDetail(response);
+    if (response.status === 403 && typeof forbiddenHandler === "function") {
+      forbiddenHandler(endpoint, errorDetail);
+    }
+    const err = new Error(errorDetail);
+    err.status = response.status;
+    throw err;
+  }
+
+  return { retried: false, response };
+};
+
 const request = async (endpoint, options = {}, hasRetriedAuth = false) => {
   const token = await ensureAccessToken(false);
   const headers = {
@@ -241,33 +331,22 @@ const request = async (endpoint, options = {}, hasRetriedAuth = false) => {
     headers,
   });
 
-  if (response.status === 401 && !hasRetriedAuth) {
-    clearSessionToken();
-    try {
-      await ensureAccessToken(true);
-      return request(endpoint, options, true);
-    } catch (authErr) {
-      throw authErr;
-    }
-  }
-
-  if (!response.ok) {
-    const errorDetail = await extractErrorDetail(response);
-    if (response.status === 403 && typeof forbiddenHandler === "function") {
-      forbiddenHandler(endpoint, errorDetail);
-    }
-    const err = new Error(errorDetail);
-    err.status = response.status;
-    throw err;
-  }
-
-  return response.json();
+  const result = await interceptResponse(response, endpoint, hasRetriedAuth, () =>
+    request(endpoint, options, true)
+  );
+  return result.retried ? result.value : response.json();
 };
 
 export const api = {
   setOnForbidden: (handler) => {
     forbiddenHandler = typeof handler === "function" ? handler : null;
   },
+
+  setOnUnauthorized: (handler) => {
+    unauthorizedHandler = typeof handler === "function" ? handler : null;
+  },
+
+  isSessionExpired: () => isSessionExpired,
 
   getAccessToken: (forceRefresh = false) => ensureAccessToken(forceRefresh),
 
@@ -278,19 +357,11 @@ export const api = {
     const response = await fetch(endpoint, {
       headers: { Authorization: `Bearer ${token}` },
     });
-    if (response.status === 401 && !hasRetriedAuth) {
-      clearSessionToken();
-      await ensureAccessToken(true);
-      return api.fetchAuthorizedBlobUrl(endpoint, true);
-    }
-    if (!response.ok) {
-      const errorDetail = await extractErrorDetail(response);
-      if (response.status === 403 && typeof forbiddenHandler === "function") {
-        forbiddenHandler(endpoint, errorDetail);
-      }
-      const err = new Error(errorDetail);
-      err.status = response.status;
-      throw err;
+    const result = await interceptResponse(response, endpoint, hasRetriedAuth, () =>
+      api.fetchAuthorizedBlobUrl(endpoint, true)
+    );
+    if (result.retried) {
+      return result.value;
     }
     const blob = await response.blob();
     return URL.createObjectURL(blob);

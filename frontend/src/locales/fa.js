@@ -125,6 +125,9 @@ const fa = {
     authError: 'خطای احراز هویت ({status})',
     serverError: 'خطای سرور ({status})',
     payloadTooLarge: 'حجم تصویر ارسالی بیش از حد مجاز است. لطفاً تصویر کم‌حجم‌تری انتخاب کنید.',
+    sessionExpiredTitle: 'انقضای نشست کاربری',
+    sessionExpired: 'نشست شما منقضی شده است. لطفاً ربات را ببندید و دوباره باز کنید.',
+    closeAppButton: 'بستن ربات',
   },
   symbols: {
     modalTitle: 'دایرکتوری نمادهای بازار',

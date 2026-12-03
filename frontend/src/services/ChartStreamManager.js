@@ -144,6 +144,10 @@ class ChartStreamManager {
     };
 
     const openSocket = async (forceRefreshToken = false) => {
+      if (api.isSessionExpired()) {
+        this.disconnect();
+        return;
+      }
       if (token !== this._sessionToken || !this._chart) return;
       try {
         const jwt = await api.getAccessToken(forceRefreshToken);
@@ -194,10 +198,18 @@ class ChartStreamManager {
             this._onAccessDenied?.('دسترسی VIP شما معتبر نیست یا منقضی شده است.');
             return;
           }
+          if (api.isSessionExpired()) {
+            this.disconnect();
+            return;
+          }
           const refreshNext = evt?.code === 4401;
           scheduleReconnect(() => openSocket(refreshNext), evt?.code === 4429 ? 10000 : 0);
         };
       } catch (e) {
+        if (e?.status === 401 || e?.isSessionExpired || api.isSessionExpired()) {
+          this.disconnect();
+          return;
+        }
         if (e?.status === 403) {
           this.disconnect();
           this._onAccessDenied?.(e.message || 'دسترسی VIP غیرفعال است.');
@@ -212,6 +224,10 @@ class ChartStreamManager {
     // Resilient REST polling backup when WS is disconnected or silent (> 3.5s)
     this._pollController = new AbortController();
     this._pollTimer = setInterval(async () => {
+      if (api.isSessionExpired()) {
+        this.disconnect();
+        return;
+      }
       if (token !== this._sessionToken || !this._hasInitialData || !this._chart) return;
       const wsHealthy =
         this._ws &&
@@ -236,6 +252,10 @@ class ChartStreamManager {
           }
         }
       } catch (e) {
+        if (e?.status === 401 || e?.isSessionExpired || api.isSessionExpired()) {
+          this.disconnect();
+          return;
+        }
         if (e?.status === 403) {
           this.disconnect();
           this._onAccessDenied?.(e.message || 'دسترسی VIP غیرفعال است.');

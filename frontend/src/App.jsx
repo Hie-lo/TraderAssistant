@@ -152,6 +152,7 @@ const App = () => {
   const [isVipModalOpen, setIsVipModalOpen] = useState(false);
   const [vipModalMode, setVipModalMode] = useState('vip');
   const [bootstrapLoaded, setBootstrapLoaded] = useState(false);
+  const [sessionExpiredMessage, setSessionExpiredMessage] = useState(null);
   const [isVipWelcomeOpen, setIsVipWelcomeOpen] = useState(false);
   const [aiFreeUsesToday, setAiFreeUsesToday] = useState(0);
   const [aiDailyFreeLimit, setAiDailyFreeLimit] = useState(5);
@@ -246,6 +247,24 @@ const App = () => {
         setIsToolsDrawerOpen(false);
         setActiveTab((prev) => (prev === 'admin' ? 'calc' : prev));
       }
+    });
+
+    api.setOnUnauthorized((message) => {
+      if (!isMounted) return;
+      setUserRole('USER');
+      setUserName('');
+      setUserPhoto(null);
+      setSubscriptionEndDate(null);
+      setAiFreeUsesToday(0);
+      setAiTokens(0);
+      setTrades([]);
+      setSavedPortfolios([]);
+      setSelectedPortfolioDetail(null);
+      setAiHistoryItems([]);
+      setIsToolsDrawerOpen(false);
+      setIsVipModalOpen(false);
+      setIsVipWelcomeOpen(false);
+      setSessionExpiredMessage(message || t('errors.sessionExpired'));
     });
 
     // Auto-expand window to maximum available dimensions in Telegram Desktop & Mobile
@@ -585,6 +604,7 @@ const App = () => {
 
   // --- Combined All-Market Live Ticker Stream (!miniTicker@arr) for Dropdown & Home Strip ---
   useEffect(() => {
+    if (sessionExpiredMessage) return undefined;
     let isCancelled = false;
     let tickerWs = null;
 
@@ -626,25 +646,27 @@ const App = () => {
         }
       }
     };
-  }, []);
+  }, [sessionExpiredMessage]);
 
   // --- Flush Cached Market Prices to UI When Relevant View Is Visible ---
   useEffect(() => {
     const needsLiveFeed =
-      isPairDropdownOpen ||
-      activeTab === 'home' ||
-      (activeTab === 'calc' && calcSubTab === 'portfolio') ||
-      Boolean(selectedPortfolioDetail);
-    if (!needsLiveFeed) return;
+      !sessionExpiredMessage &&
+      (isPairDropdownOpen ||
+        activeTab === 'home' ||
+        (activeTab === 'calc' && calcSubTab === 'portfolio') ||
+        Boolean(selectedPortfolioDetail));
+    if (!needsLiveFeed) return undefined;
     setMarketPrices({ ...marketPricesRef.current });
     const interval = setInterval(() => {
       setMarketPrices({ ...marketPricesRef.current });
     }, 1500);
     return () => clearInterval(interval);
-  }, [isPairDropdownOpen, activeTab, calcSubTab, selectedPortfolioDetail]);
+  }, [sessionExpiredMessage, isPairDropdownOpen, activeTab, calcSubTab, selectedPortfolioDetail]);
 
   // --- Connect to Binance WebSocket for Selected Pair (Race-Condition Safe) ---
   useEffect(() => {
+    if (sessionExpiredMessage) return undefined;
     let isCancelled = false;
     const currentSymbol = selectedPair.symbol;
     const initialPrice =
@@ -703,7 +725,7 @@ const App = () => {
         }
       }
     };
-  }, [selectedPair.symbol]);
+  }, [selectedPair.symbol, sessionExpiredMessage]);
 
   // --- Unified Global Market Directory (JSON categories + live active Binance pairs) ---
   const unifiedDirectorySymbols = useMemo(() => {
@@ -3403,6 +3425,38 @@ const App = () => {
           if (typeof nextTokens === 'number') setAiTokens(nextTokens);
         }}
       />
+
+      {sessionExpiredMessage && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-[100] bg-slate-950/95 backdrop-blur-md flex items-center justify-center p-5"
+        >
+          <div className="w-full max-w-sm bg-gray-900 border border-rose-500/40 rounded-2xl p-6 text-center space-y-4 shadow-2xl">
+            <div className="w-12 h-12 mx-auto rounded-2xl bg-rose-500/15 border border-rose-500/35 flex items-center justify-center text-rose-400 text-2xl font-bold">
+              !
+            </div>
+            <h2 className="text-base font-extrabold text-white">
+              {t('errors.sessionExpiredTitle')}
+            </h2>
+            <p className="text-xs sm:text-sm text-gray-300 leading-relaxed">
+              {sessionExpiredMessage}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                try {
+                  window.Telegram?.WebApp?.close?.();
+                } catch (e) {
+                  // Fallback ignored outside Telegram WebView
+                }
+              }}
+              className="w-full py-2.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-extrabold text-xs transition-colors"
+            >
+              {t('errors.closeAppButton')}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

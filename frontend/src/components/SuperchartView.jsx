@@ -756,6 +756,16 @@ const SuperchartView = ({
           setIsLoading(false);
           callback([], false);
 
+          if (err?.status === 401 || err?.isSessionExpired || api.isSessionExpired()) {
+            setErrorBanner({
+              message: t('errors.sessionExpired'),
+              faMessage: t('errors.sessionExpired'),
+              isVipError: false,
+              attempt: 0,
+            });
+            return;
+          }
+
           if (err?.status === 403) {
             onForceVipLock?.();
             setErrorBanner({
