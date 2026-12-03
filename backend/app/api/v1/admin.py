@@ -1,15 +1,21 @@
 import os
+import time
+from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
+import httpx
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import FileResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_admin
 from app.core.security import AuthenticatedUser
 from app.core.config import settings
 from app.core.dynamic_config import DynamicConfig
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import BusinessValidationError, NotFoundError
 from app.database.seed import DEFAULT_SETTINGS
+from app.models.system import TokenPlan
+from app.models.user import User
 from app.repositories.user_repo import UserRepository
 from app.repositories.payment_repo import PaymentRepository
 from app.repositories.system_repo import SystemRepository
@@ -25,6 +31,9 @@ from app.schemas.admin_schema import (
     ManualVipEditSchema,
     VipSettingsUpdateSchema,
     AiEconomySettingsSchema,
+    AdminAddTokensSchema,
+    BroadcastMessageSchema,
+    TokenPlansUpdateSchema,
 )
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
@@ -52,6 +61,8 @@ async def list_users(
             ban_reason=u.ban_reason,
             default_balance=f"{u.default_balance:.2f}",
             trades_count=count,
+            daily_free_ai_tokens=int(getattr(u, "daily_free_ai_tokens", 3) or 0),
+            premium_ai_tokens=int(getattr(u, "premium_ai_tokens", 0) or 0),
             subscription_end_date=u.subscription_end_date.isoformat() if u.subscription_end_date else None,
             created_at=u.created_at.strftime("%Y-%m-%d %H:%M"),
             last_active_at=u.last_active_at.strftime("%Y-%m-%d %H:%M")
@@ -257,7 +268,182 @@ async def manual_edit_user_vip(
     return {
         "success": True,
         "role": updated.role,
+        "premiumAiTokens": int(getattr(updated, "premium_ai_tokens", 0) or 0),
+        "dailyFreeAiTokens": int(getattr(updated, "daily_free_ai_tokens", 3) or 0),
         "subscriptionEndDate": updated.subscription_end_date.isoformat() if updated.subscription_end_date else None,
+    }
+
+
+@router.post("/users/{target_user_id}/tokens")
+async def add_user_premium_tokens(
+    target_user_id: int,
+    payload: AdminAddTokensSchema,
+    admin_user: AuthenticatedUser = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Manually credits a positive amount of permanent premium_ai_tokens to a user."""
+    updated = await SubscriptionService.add_manual_tokens(
+        session=db,
+        admin_id=admin_user.id,
+        target_user_id=target_user_id,
+        amount=payload.amount,
+    )
+    return {
+        "success": True,
+        "userId": updated.id,
+        "premiumAiTokens": int(updated.premium_ai_tokens or 0),
+        "dailyFreeAiTokens": int(updated.daily_free_ai_tokens or 0),
+    }
+
+
+@router.post("/broadcast/app")
+async def publish_app_broadcast(
+    payload: BroadcastMessageSchema,
+    admin_user: AuthenticatedUser = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Stores or clears a global in-app alert banner returned by GET /api/v1/bootstrap."""
+    clean_msg = payload.message.strip()
+    value = (
+        {
+            "id": str(int(time.time() * 1000)),
+            "message": clean_msg,
+            "active": True,
+            "createdAt": datetime.now(timezone.utc).isoformat(),
+        }
+        if clean_msg
+        else None
+    )
+    await AdminService.update_dynamic_config(
+        session=db,
+        admin_id=admin_user.id,
+        key="app_broadcast",
+        value=value,
+        description="Global in-app broadcast alert banner",
+    )
+    await SystemRepository(db).add_audit_log(
+        admin_id=admin_user.id,
+        action="BROADCAST_APP",
+        target_id="global",
+        details={"active": bool(value), "message": clean_msg[:200]},
+    )
+    return {"success": True, "broadcast": value}
+
+
+@router.post("/broadcast/bot")
+async def send_bot_broadcast(
+    payload: BroadcastMessageSchema,
+    admin_user: AuthenticatedUser = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Sends a direct Telegram Bot API message to all registered non-banned users."""
+    clean_msg = payload.message.strip()
+    if not clean_msg:
+        raise BusinessValidationError("متن پیام همگانی نمی‌تواند خالی باشد.")
+
+    user_ids = (await db.execute(select(User.id).where(User.status != "BANNED"))).scalars().all()
+    sent = 0
+    failed = 0
+
+    bot_token = settings.BOT_TOKEN or ""
+    if bot_token and "Placeholder" not in bot_token and user_ids:
+        url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            for uid in user_ids:
+                try:
+                    resp = await client.post(url, json={"chat_id": int(uid), "text": clean_msg})
+                    if resp.status_code == 200:
+                        sent += 1
+                    else:
+                        failed += 1
+                except Exception:
+                    failed += 1
+
+    await SystemRepository(db).add_audit_log(
+        admin_id=admin_user.id,
+        action="BROADCAST_BOT",
+        target_id="all_users",
+        details={"total": len(user_ids), "sent": sent, "failed": failed, "preview": clean_msg[:150]},
+    )
+    return {"success": True, "total": len(user_ids), "sent": sent, "failed": failed}
+
+
+@router.get("/token-plans")
+async def list_token_plans_admin(
+    admin_user: AuthenticatedUser = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Returns all editable AI token package plans from the TokenPlan table."""
+    rows = (await db.execute(select(TokenPlan).order_by(TokenPlan.tokens.asc()))).scalars().all()
+    return [
+        {
+            "id": p.id,
+            "tokens": int(p.tokens),
+            "price": int(p.price),
+            "label": p.label,
+            "isActive": bool(p.is_active),
+        }
+        for p in rows
+    ]
+
+
+@router.put("/token-plans")
+async def update_token_plans_admin(
+    payload: TokenPlansUpdateSchema,
+    admin_user: AuthenticatedUser = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Updates dynamic TokenPlan prices/labels in PostgreSQL/SQLite and syncs runtime cache."""
+    existing = {
+        p.id: p
+        for p in (await db.execute(select(TokenPlan))).scalars().all()
+    }
+    for item in payload.plans:
+        pid = item.id.strip()
+        row = existing.get(pid)
+        if row:
+            row.tokens = int(item.tokens)
+            row.price = int(item.price)
+            row.label = item.label.strip()
+            row.is_active = bool(item.is_active)
+        else:
+            db.add(
+                TokenPlan(
+                    id=pid,
+                    tokens=int(item.tokens),
+                    price=int(item.price),
+                    label=item.label.strip(),
+                    is_active=bool(item.is_active),
+                )
+            )
+    await db.commit()
+
+    all_rows = (await db.execute(select(TokenPlan).order_by(TokenPlan.tokens.asc()))).scalars().all()
+    packs_map = {
+        p.id: {"id": p.id, "tokens": int(p.tokens), "price": int(p.price), "label": p.label, "isActive": bool(p.is_active)}
+        for p in all_rows
+        if p.is_active
+    }
+    await AdminService.update_dynamic_config(
+        session=db,
+        admin_id=admin_user.id,
+        key="ai_token_packs",
+        value=packs_map,
+        description="Synced from TokenPlan table",
+    )
+    return {
+        "success": True,
+        "plans": [
+            {
+                "id": p.id,
+                "tokens": int(p.tokens),
+                "price": int(p.price),
+                "label": p.label,
+                "isActive": bool(p.is_active),
+            }
+            for p in all_rows
+        ],
+        "aiTokenPacks": packs_map,
     }
 
 

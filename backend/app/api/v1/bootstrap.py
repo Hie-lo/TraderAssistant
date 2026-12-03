@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, get_current_user
+from app.api.v1.ai import sync_user_daily_tokens, DAILY_FREE_TOKEN_ALLOCATION
 from app.core.security import AuthenticatedUser
 from app.core.dynamic_config import DynamicConfig
 from app.repositories.user_repo import UserRepository
@@ -70,12 +71,11 @@ async def get_initial_bootstrap(
     default_strats = DynamicConfig.get("default_strategies", [])
 
     effective_role = await user_repo.resolve_effective_role(db_user)
-    today_utc = datetime.now(timezone.utc).date()
-    free_used_today = (
-        db_user.ai_free_uses_today
-        if db_user.ai_last_reset_date == today_utc
-        else 0
-    )
+    await sync_user_daily_tokens(db, db_user)
+    final_role = "ADMIN" if current_user.role == "ADMIN" else effective_role
+    daily_free = max(0, int(getattr(db_user, "daily_free_ai_tokens", DAILY_FREE_TOKEN_ALLOCATION) or 0))
+    premium_tokens = max(0, int(getattr(db_user, "premium_ai_tokens", 0) or 0))
+    last_reset = getattr(db_user, "last_free_token_reset", None)
     return BootstrapResponseSchema(
         user=UserProfileSchema(
             id=db_user.id,
@@ -83,14 +83,18 @@ async def get_initial_bootstrap(
             default_balance=f"{db_user.default_balance:.2f}",
             discipline_badge="سطح انضباط: حرفه‌ای 🛡️",
             status=db_user.status,
-            role="ADMIN" if current_user.role == "ADMIN" else effective_role,
+            role=final_role,
+            is_vip=final_role in ("VIP", "ADMIN"),
             subscription_end_date=(
                 db_user.subscription_end_date.isoformat() if db_user.subscription_end_date else None
             ),
             photo_url=current_user.photo_url,
-            ai_free_uses_today=int(free_used_today or 0),
-            ai_daily_free_limit=int(DynamicConfig.get("ai_daily_free_limit", 5)),
-            ai_tokens=int(db_user.ai_tokens or 0),
+            daily_free_ai_tokens=daily_free,
+            premium_ai_tokens=premium_tokens,
+            last_free_token_reset=last_reset.isoformat() if last_reset else None,
+            ai_free_uses_today=max(0, DAILY_FREE_TOKEN_ALLOCATION - daily_free),
+            ai_daily_free_limit=DAILY_FREE_TOKEN_ALLOCATION,
+            ai_tokens=premium_tokens,
             has_accepted_tos=bool(db_user.has_accepted_tos),
             tos_accepted_at=db_user.tos_accepted_at.isoformat() if db_user.tos_accepted_at else None,
         ),
@@ -101,7 +105,8 @@ async def get_initial_bootstrap(
         ),
         custom_strategies=custom_strategies_list,
         trades=formatted_trades,
-        vip_config=SubscriptionService.get_vip_public_config()
+        vip_config=SubscriptionService.get_vip_public_config(),
+        app_broadcast=DynamicConfig.get("app_broadcast"),
     )
 
 

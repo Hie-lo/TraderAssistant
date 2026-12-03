@@ -29,6 +29,8 @@ class AdminUserItemSchema(CamelModel):
     ban_reason: Optional[str]
     default_balance: str
     trades_count: int
+    daily_free_ai_tokens: int = 3
+    premium_ai_tokens: int = 0
     subscription_end_date: Optional[str] = None
     created_at: str
     last_active_at: str
@@ -59,3 +61,27 @@ class AiEconomySettingsSchema(CamelModel):
     """Schema for admin updates to dynamic AI daily free quota and VIP token bundles."""
     ai_daily_free_limit: int = Field(..., ge=0, le=500)
     vip_bundle_tokens: int = Field(..., ge=0, le=5000)
+
+
+class AdminAddTokensSchema(CamelModel):
+    """Schema for manually crediting premium_ai_tokens to a user."""
+    amount: int = Field(..., gt=0, le=100000)
+
+
+class BroadcastMessageSchema(CamelModel):
+    """Schema for in-app banner or Telegram bot-wide broadcast messages."""
+    message: str = Field(..., max_length=4000)
+
+
+class TokenPlanItemSchema(CamelModel):
+    """Editable AI token package pricing item."""
+    id: str = Field(..., min_length=1, max_length=32)
+    tokens: int = Field(..., gt=0, le=100000)
+    price: int = Field(..., gt=0, le=1_000_000_000)
+    label: str = Field(..., min_length=1, max_length=128)
+    is_active: bool = True
+
+
+class TokenPlansUpdateSchema(CamelModel):
+    """Batch update payload for AI token plans."""
+    plans: List[TokenPlanItemSchema] = Field(..., min_length=1, max_length=20)

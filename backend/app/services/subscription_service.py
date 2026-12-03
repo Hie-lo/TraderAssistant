@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dynamic_config import DynamicConfig
@@ -7,6 +8,7 @@ from app.core.exceptions import BusinessValidationError, NotFoundError
 from app.core.logger import logger
 from app.core.security import TokenRevocationStore
 from app.models.payment import Payment, PAYMENT_TYPE_VIP, PAYMENT_TYPE_AI_TOKENS
+from app.models.system import TokenPlan
 from app.models.user import User
 from app.repositories.payment_repo import PaymentRepository
 from app.repositories.system_repo import SystemRepository
@@ -18,7 +20,8 @@ class SubscriptionService:
     """Handles VIP subscriptions, bundled/standalone AI tokens, receipt submissions, and approvals."""
 
     VALID_PLANS = (1, 3, 6)
-    DEFAULT_BUNDLED_TOKENS = {"1": 50, "3": 200, "6": 500}
+    VIP_GIFT_PREMIUM_TOKENS = 30
+    DEFAULT_BUNDLED_TOKENS = {"1": 30, "3": 30, "6": 30}
     DEFAULT_TOKEN_PACKS = {
         "50": {"id": "50", "tokens": 50, "price": 120000, "label": "بسته ۵۰ توکن AI"},
         "100": {"id": "100", "tokens": 100, "price": 210000, "label": "بسته ۱۰۰ توکن AI"},
@@ -28,10 +31,8 @@ class SubscriptionService:
     @classmethod
     def get_vip_public_config(cls) -> Dict[str, Any]:
         prices = DynamicConfig.get("vip_prices", {"1": 290000, "3": 750000, "6": 1350000})
-        base_bundle = int(DynamicConfig.get("vip_bundle_tokens", 50))
-        bundled_raw = DynamicConfig.get("vip_bundled_ai_tokens", cls.DEFAULT_BUNDLED_TOKENS)
-        bundled = dict(bundled_raw) if isinstance(bundled_raw, dict) else dict(cls.DEFAULT_BUNDLED_TOKENS)
-        bundled["1"] = base_bundle
+        base_bundle = cls.VIP_GIFT_PREMIUM_TOKENS
+        bundled = {"1": base_bundle, "3": base_bundle, "6": base_bundle}
         packs = DynamicConfig.get("ai_token_packs", cls.DEFAULT_TOKEN_PACKS)
         return {
             "adminCardNumber": str(DynamicConfig.get("admin_card_number", "6037-9911-0000-0000")),
@@ -72,26 +73,22 @@ class SubscriptionService:
 
         norm_type = (payment_type or PAYMENT_TYPE_VIP).strip().upper()
         if norm_type == PAYMENT_TYPE_AI_TOKENS:
-            packs = DynamicConfig.get("ai_token_packs", cls.DEFAULT_TOKEN_PACKS)
             pack_key = str(token_pack_id or "").strip()
-            pack = packs.get(pack_key) if isinstance(packs, dict) else None
-            if not pack or int(pack.get("tokens", 0)) <= 0:
-                raise BusinessValidationError("بسته توکن انتخابی معتبر نیست.")
+            db_plan = (await session.execute(select(TokenPlan).where(TokenPlan.id == pack_key, TokenPlan.is_active.is_(True)))).scalar_one_or_none()
+            if db_plan and int(db_plan.tokens) > 0:
+                token_amount = int(db_plan.tokens)
+            else:
+                packs = DynamicConfig.get("ai_token_packs", cls.DEFAULT_TOKEN_PACKS)
+                pack = packs.get(pack_key) if isinstance(packs, dict) else None
+                if not pack or int(pack.get("tokens", 0)) <= 0:
+                    raise BusinessValidationError("بسته توکن انتخابی معتبر نیست.")
+                token_amount = int(pack["tokens"])
             stored_duration = 0
-            token_amount = int(pack["tokens"])
         elif norm_type == PAYMENT_TYPE_VIP:
             dur = int(plan_duration or 0)
             if dur not in cls.VALID_PLANS:
                 raise BusinessValidationError("مدت اشتراک انتخابی معتبر نیست (فقط ۱، ۳ یا ۶ ماهه).")
-            if dur == 1:
-                token_amount = int(DynamicConfig.get("vip_bundle_tokens", 50))
-            else:
-                bundled_map = DynamicConfig.get("vip_bundled_ai_tokens", cls.DEFAULT_BUNDLED_TOKENS)
-                token_amount = int(
-                    (bundled_map.get(str(dur)) or bundled_map.get(dur) or 0)
-                    if isinstance(bundled_map, dict)
-                    else 0
-                )
+            token_amount = cls.VIP_GIFT_PREMIUM_TOKENS
             stored_duration = dur
         else:
             raise BusinessValidationError("نوع پرداخت نامعتبر است.")
@@ -140,7 +137,8 @@ class SubscriptionService:
             credited_tokens = max(0, int(getattr(payment, "token_amount", 0) or 0))
             if credited_tokens <= 0:
                 raise BusinessValidationError("مقدار توکن بسته نامعتبر است.")
-            user.ai_tokens = int(user.ai_tokens or 0) + credited_tokens
+            user.premium_ai_tokens = int(getattr(user, "premium_ai_tokens", 0) or 0) + credited_tokens
+            user.ai_tokens = user.premium_ai_tokens
         else:
             current_end = user.subscription_end_date
             if current_end and current_end.tzinfo is None:
@@ -151,17 +149,9 @@ class SubscriptionService:
             user.role = "ADMIN" if user.role == "ADMIN" else "VIP"
             user.subscription_end_date = new_end
 
-            if payment.plan_duration == 1:
-                default_bundled = int(DynamicConfig.get("vip_bundle_tokens", 50))
-            else:
-                bundled_map = DynamicConfig.get("vip_bundled_ai_tokens", cls.DEFAULT_BUNDLED_TOKENS)
-                default_bundled = (
-                    (bundled_map.get(str(payment.plan_duration)) or bundled_map.get(payment.plan_duration) or 0)
-                    if isinstance(bundled_map, dict)
-                    else 0
-                )
-            credited_tokens = max(0, int(default_bundled or getattr(payment, "token_amount", 0) or 0))
-            user.ai_tokens = int(user.ai_tokens or 0) + credited_tokens
+            credited_tokens = cls.VIP_GIFT_PREMIUM_TOKENS
+            user.premium_ai_tokens = int(getattr(user, "premium_ai_tokens", 0) or 0) + credited_tokens
+            user.ai_tokens = user.premium_ai_tokens
 
         payment.status = "APPROVED"
         await session.commit()
@@ -177,18 +167,20 @@ class SubscriptionService:
                 "payment_type": pay_type,
                 "plan_duration": payment.plan_duration,
                 "credited_ai_tokens": credited_tokens,
-                "ai_tokens_balance": user.ai_tokens,
+                "premium_ai_tokens": user.premium_ai_tokens,
                 "new_end_date": user.subscription_end_date.isoformat() if user.subscription_end_date else None,
             },
         )
         logger.info(
-            f"Admin {admin_id} approved payment #{payment.id} ({pay_type}) for user {user.id}: +{credited_tokens} tokens -> balance={user.ai_tokens}"
+            f"Admin {admin_id} approved payment #{payment.id} ({pay_type}) for user {user.id}: +{credited_tokens} tokens -> balance={user.premium_ai_tokens}"
         )
         return {
             "payment": cls.serialize_payment(payment, user),
             "paymentType": pay_type,
             "creditedAiTokens": credited_tokens,
-            "aiTokens": int(user.ai_tokens or 0),
+            "aiTokens": int(user.premium_ai_tokens or 0),
+            "premiumAiTokens": int(user.premium_ai_tokens or 0),
+            "dailyFreeAiTokens": int(getattr(user, "daily_free_ai_tokens", 3) or 0),
             "subscriptionEndDate": user.subscription_end_date.isoformat() if user.subscription_end_date else None,
             "userRole": user.role,
         }
@@ -236,10 +228,11 @@ class SubscriptionService:
         user_repo = UserRepository(session)
         sys_repo = SystemRepository(session)
 
-        user = await user_repo.get_by_id(target_user_id)
+        user = await user_repo.get_by_id_for_update(target_user_id)
         if not user:
             raise NotFoundError(f"کاربری با شناسه {target_user_id} یافت نشد.")
 
+        prev_role = user.role
         now = datetime.now(timezone.utc)
         current_end = user.subscription_end_date
         if current_end and current_end.tzinfo is None:
@@ -290,8 +283,14 @@ class SubscriptionService:
         else:
             raise BusinessValidationError("عملیات VIP نامعتبر است.")
 
+        gifted_tokens = 0
+        if new_role == "VIP" and (action == "add_days" or (action in ("set_date", "set_role") and prev_role != "VIP")):
+            gifted_tokens = cls.VIP_GIFT_PREMIUM_TOKENS
+            user.premium_ai_tokens = int(getattr(user, "premium_ai_tokens", 0) or 0) + gifted_tokens
+            user.ai_tokens = user.premium_ai_tokens
+
         updated = await user_repo.update_vip_subscription(user, new_role, new_end)
-        if new_role != user.role or action in ("revoke", "sub_days", "set_role", "set_date"):
+        if new_role != prev_role or action in ("revoke", "sub_days", "set_role", "set_date"):
             TokenRevocationStore.revoke_user_tokens(target_user_id)
         await sys_repo.add_audit_log(
             admin_id=admin_id,
@@ -302,8 +301,41 @@ class SubscriptionService:
                 "days": days,
                 "exact_date": exact_date,
                 "new_role": new_role,
+                "gifted_premium_tokens": gifted_tokens,
+                "premium_ai_tokens": updated.premium_ai_tokens,
                 "subscription_end_date": new_end.isoformat() if new_end else None,
             },
         )
-        logger.info(f"Admin {admin_id} manual VIP edit ({action}) on user {target_user_id} -> role={new_role}, end={new_end}")
+        logger.info(
+            f"Admin {admin_id} manual VIP edit ({action}) on user {target_user_id} -> role={new_role}, end={new_end}, +{gifted_tokens} tokens"
+        )
         return updated
+
+    @classmethod
+    async def add_manual_tokens(
+        cls,
+        session: AsyncSession,
+        admin_id: int,
+        target_user_id: int,
+        amount: int,
+    ) -> User:
+        if int(amount) <= 0:
+            raise BusinessValidationError("تعداد توکن باید بزرگتر از صفر باشد.")
+        user_repo = UserRepository(session)
+        sys_repo = SystemRepository(session)
+        user = await user_repo.get_by_id_for_update(target_user_id)
+        if not user:
+            raise NotFoundError(f"کاربری با شناسه {target_user_id} یافت نشد.")
+
+        user.premium_ai_tokens = int(getattr(user, "premium_ai_tokens", 0) or 0) + int(amount)
+        user.ai_tokens = user.premium_ai_tokens
+        await session.commit()
+        await session.refresh(user)
+        await sys_repo.add_audit_log(
+            admin_id=admin_id,
+            action="ADMIN_ADD_TOKENS",
+            target_id=str(target_user_id),
+            details={"amount": int(amount), "premium_ai_tokens": user.premium_ai_tokens},
+        )
+        logger.info(f"Admin {admin_id} added +{amount} premium_ai_tokens to user {target_user_id} -> balance={user.premium_ai_tokens}")
+        return user

@@ -1,6 +1,6 @@
 from typing import Optional, Any
 from datetime import datetime
-from sqlalchemy import BigInteger, Integer, String, Text, DateTime, JSON, func
+from sqlalchemy import BigInteger, Boolean, Integer, String, Text, DateTime, JSON, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 from app.models.base import Base
 
@@ -28,3 +28,17 @@ class AdminAuditLog(Base):
     target_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     details_json: Mapped[Any] = mapped_column(JSON, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class TokenPlan(Base):
+    """Admin-configurable AI token package pricing stored in the database."""
+
+    __tablename__ = "token_plans"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    price: Mapped[int] = mapped_column(Integer, nullable=False)
+    label: Mapped[str] = mapped_column(String(128), nullable=False)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("true"), nullable=False
+    )

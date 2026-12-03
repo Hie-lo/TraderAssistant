@@ -527,6 +527,32 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  addAdminUserTokens: (userId, amount) =>
+    request(`/api/v1/admin/users/${userId}/tokens`, {
+      method: "POST",
+      body: JSON.stringify({ amount }),
+    }),
+
+  sendAppBroadcast: (message) =>
+    request("/api/v1/admin/broadcast/app", {
+      method: "POST",
+      body: JSON.stringify({ message }),
+    }),
+
+  sendBotBroadcast: (message) =>
+    request("/api/v1/admin/broadcast/bot", {
+      method: "POST",
+      body: JSON.stringify({ message }),
+    }),
+
+  getAdminTokenPlans: () => request("/api/v1/admin/token-plans"),
+
+  updateAdminTokenPlans: (plans) =>
+    request("/api/v1/admin/token-plans", {
+      method: "PUT",
+      body: JSON.stringify({ plans }),
+    }),
+
   deleteTrade: (tradeId) =>
     request(`/api/v1/trades/${tradeId}`, {
       method: "DELETE",

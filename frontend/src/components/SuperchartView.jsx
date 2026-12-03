@@ -760,17 +760,14 @@ const SuperchartView = ({
             setErrorBanner({
               message: t('errors.sessionExpired'),
               faMessage: t('errors.sessionExpired'),
-              isVipError: false,
               attempt: 0,
             });
             return;
           }
 
           if (err?.status === 403) {
-            onForceVipLock?.();
             setErrorBanner({
-              message: err.message || 'اشتراک VIP فعال مورد نیاز است.',
-              isVipError: true,
+              message: err.message || 'خطا در دسترسی به اطلاعات نمودار.',
               attempt: 0,
             });
             return;
@@ -1057,12 +1054,10 @@ const SuperchartView = ({
     }
   };
 
-  const isFreeRole = userRole === 'USER';
   const freeRemainingToday = Math.max(0, aiDailyFreeLimit - aiFreeUsesToday);
-  const aiBalanceText = isFreeRole
-    ? t('superchart.freeBalance', { count: freeRemainingToday })
-    : t('superchart.tokenBalance', { count: aiTokens });
-  const needsBuyTokens = !isFreeRole && aiTokens <= 0;
+  const totalAvailableTokens = freeRemainingToday + Math.max(0, aiTokens);
+  const aiBalanceText = `${t('superchart.freeBalance', { count: freeRemainingToday })} | ${t('superchart.tokenBalance', { count: aiTokens })}`;
+  const needsBuyTokens = totalAvailableTokens <= 0;
 
   const handleBuyTokens = () => {
     if (onOpenTokenCheckout) {
@@ -1154,17 +1149,12 @@ const SuperchartView = ({
         shapesCount: shapes.length,
       });
     } catch (err) {
-      if (err?.status === 402) {
+      if (err?.status === 402 || err?.status === 403) {
+        setAiFreeUsesToday(aiDailyFreeLimit);
         setAiTokens(0);
-        onAiBalanceChange?.(aiFreeUsesToday, 0, aiDailyFreeLimit);
-        showAiToast(err?.message || t('superchart.insufficientTokens'));
-        handleBuyTokens();
-      } else if (err?.status === 403) {
-        if (isFreeRole) {
-          setAiFreeUsesToday(aiDailyFreeLimit);
-          onAiBalanceChange?.(aiDailyFreeLimit, aiTokens, aiDailyFreeLimit);
-        }
+        onAiBalanceChange?.(aiDailyFreeLimit, 0, aiDailyFreeLimit);
         showAiToast(err?.message || t('superchart.quotaExceeded'));
+        handleBuyTokens();
       } else {
         showAiToast(err?.message || t('superchart.analyzeError'));
       }
@@ -1576,28 +1566,18 @@ const SuperchartView = ({
               className="absolute inset-0 z-30 flex items-center justify-center bg-gray-950/85 backdrop-blur-sm p-4"
             >
               <div className="max-w-xs w-full rounded-2xl border border-rose-500/40 bg-gray-900 p-4 text-center space-y-3 shadow-2xl">
-                <div className="text-2xl">{errorBanner.isVipError ? '🔒' : '⚠️'}</div>
+                <div className="text-2xl">⚠️</div>
                 <p className="text-xs font-bold text-rose-300">{errorBanner.message}</p>
                 {errorBanner.faMessage && (
                   <p className="text-[11px] text-gray-300">{errorBanner.faMessage}</p>
                 )}
-                {errorBanner.isVipError ? (
-                  <button
-                    type="button"
-                    onClick={onOpenVipModal}
-                    className="w-full py-2 rounded-xl bg-amber-500 text-gray-950 text-xs font-extrabold"
-                  >
-                    تمدید / خرید اشتراک VIP
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setRetryNonce((n) => n + 1)}
-                    className="px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold"
-                  >
-                    تلاش مجدد ({errorBanner.attempt})
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setRetryNonce((n) => n + 1)}
+                  className="px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold"
+                >
+                  تلاش مجدد ({errorBanner.attempt})
+                </button>
               </div>
             </div>
           )}

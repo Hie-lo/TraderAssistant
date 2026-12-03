@@ -14,8 +14,12 @@ class UserProfileSchema(CamelModel):
     subscription_end_date: Optional[str] = None
     photo_url: Optional[str] = None
     ai_free_uses_today: int = 0
-    ai_daily_free_limit: int = 5
+    ai_daily_free_limit: int = 3
     ai_tokens: int = 0
+    daily_free_ai_tokens: int = 3
+    premium_ai_tokens: int = 0
+    last_free_token_reset: Optional[str] = None
+    is_vip: bool = False
     has_accepted_tos: bool = False
     tos_accepted_at: Optional[str] = None
 
@@ -45,3 +49,4 @@ class BootstrapResponseSchema(CamelModel):
     custom_strategies: List[str]
     trades: List[TradeResponseSchema]
     vip_config: Optional[Dict[str, Any]] = None
+    app_broadcast: Optional[Dict[str, Any]] = None

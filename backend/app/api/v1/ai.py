@@ -18,8 +18,11 @@ from app.services.resilience_service import ResilienceService
 router = APIRouter(prefix="/ai", tags=["AI Chart Validator"])
 
 
+DAILY_FREE_TOKEN_ALLOCATION = 3
+
+
 def _get_daily_free_limit() -> int:
-    return max(0, int(DynamicConfig.get("ai_daily_free_limit", 5)))
+    return DAILY_FREE_TOKEN_ALLOCATION
 
 
 class CandleInputSchema(BaseModel):
@@ -64,6 +67,8 @@ class AnalyzeChartResponseSchema(CamelModel):
     model: str
     is_fallback: bool
     cached: bool = False
+    daily_free_ai_tokens: int
+    premium_ai_tokens: int
     ai_free_uses_today: int
     ai_daily_free_limit: int
     ai_free_remaining_today: int
@@ -77,6 +82,8 @@ class AnalyzeResilienceResponseSchema(CamelModel):
     provider: str
     model: str
     is_fallback: bool
+    daily_free_ai_tokens: int
+    premium_ai_tokens: int
     ai_free_uses_today: int
     ai_daily_free_limit: int
     ai_free_remaining_today: int
@@ -85,6 +92,8 @@ class AnalyzeResilienceResponseSchema(CamelModel):
 
 class AiBalanceResponseSchema(CamelModel):
     role: str
+    daily_free_ai_tokens: int
+    premium_ai_tokens: int
     ai_free_uses_today: int
     ai_daily_free_limit: int
     ai_free_remaining_today: int
@@ -114,6 +123,33 @@ def _normalize_date(raw_date: Any) -> Optional[date]:
     return None
 
 
+async def sync_user_daily_tokens(db: AsyncSession, db_user: Any) -> bool:
+    """Resets daily_free_ai_tokens strictly to 3 (non-stacking) when last_free_token_reset is not today."""
+    today = datetime.now(timezone.utc).date()
+    last_reset = _normalize_date(getattr(db_user, "last_free_token_reset", None))
+    if last_reset != today:
+        db_user.daily_free_ai_tokens = DAILY_FREE_TOKEN_ALLOCATION
+        db_user.last_free_token_reset = today
+        db_user.ai_free_uses_today = 0
+        db_user.ai_last_reset_date = today
+        await db.commit()
+        return True
+    return False
+
+
+def _token_balance_payload(db_user: Any) -> Dict[str, int]:
+    daily_free = max(0, int(getattr(db_user, "daily_free_ai_tokens", DAILY_FREE_TOKEN_ALLOCATION) or 0))
+    premium = max(0, int(getattr(db_user, "premium_ai_tokens", 0) or 0))
+    return {
+        "daily_free_ai_tokens": daily_free,
+        "premium_ai_tokens": premium,
+        "ai_free_uses_today": max(0, DAILY_FREE_TOKEN_ALLOCATION - daily_free),
+        "ai_daily_free_limit": DAILY_FREE_TOKEN_ALLOCATION,
+        "ai_free_remaining_today": daily_free,
+        "ai_tokens": premium,
+    }
+
+
 async def _ensure_and_lock_user(db: AsyncSession, user: AuthenticatedUser):
     repo = UserRepository(db)
     db_user = await repo.get_by_id_for_update(user.id)
@@ -130,28 +166,27 @@ async def _ensure_and_lock_user(db: AsyncSession, user: AuthenticatedUser):
 
 async def _charge_ai_quota(
     db: AsyncSession,
-    repo: UserRepository,
     db_user: Any,
-    effective_role: str,
-    daily_limit: int,
 ) -> str:
-    """Charges either 1 free daily AI use (USER) or 1 AI token (VIP/ADMIN) and commits atomically."""
-    if effective_role == "USER":
-        if int(db_user.ai_free_uses_today or 0) >= daily_limit:
-            raise HTTPException(
-                status_code=403,
-                detail=f"سهمیه رایگان روزانه تحلیل هوشمند ({daily_limit} مورد در روز) به پایان رسیده است.",
-            )
-        db_user.ai_free_uses_today = int(db_user.ai_free_uses_today or 0) + 1
-        charge_mode = "free"
+    """Unified token deduction: consumes daily_free_ai_tokens first, then premium_ai_tokens, else 403."""
+    await sync_user_daily_tokens(db, db_user)
+
+    daily_free = int(getattr(db_user, "daily_free_ai_tokens", 0) or 0)
+    premium = int(getattr(db_user, "premium_ai_tokens", 0) or 0)
+
+    if daily_free > 0:
+        db_user.daily_free_ai_tokens = daily_free - 1
+        db_user.ai_free_uses_today = max(0, DAILY_FREE_TOKEN_ALLOCATION - db_user.daily_free_ai_tokens)
+        charge_mode = "daily_free"
+    elif premium > 0:
+        db_user.premium_ai_tokens = premium - 1
+        db_user.ai_tokens = db_user.premium_ai_tokens
+        charge_mode = "premium"
     else:
-        if int(db_user.ai_tokens or 0) <= 0:
-            raise HTTPException(
-                status_code=402,
-                detail="توکن هوش مصنوعی شما کافی نیست. لطفاً بسته توکن تهیه کنید.",
-            )
-        db_user.ai_tokens = int(db_user.ai_tokens or 0) - 1
-        charge_mode = "token"
+        raise HTTPException(
+            status_code=403,
+            detail="موجودی توکن هوش مصنوعی شما به پایان رسیده است. لطفاً بسته توکن یا اشتراک VIP تهیه کنید.",
+        )
 
     await db.commit()
     return charge_mode
@@ -166,10 +201,17 @@ async def _refund_ai_quota(
     try:
         refund_user = await repo.get_by_id_for_update(user_id)
         if refund_user is not None:
-            if charge_mode == "free":
-                refund_user.ai_free_uses_today = max(0, int(refund_user.ai_free_uses_today or 0) - 1)
+            if charge_mode == "daily_free":
+                refund_user.daily_free_ai_tokens = min(
+                    DAILY_FREE_TOKEN_ALLOCATION,
+                    int(getattr(refund_user, "daily_free_ai_tokens", 0) or 0) + 1,
+                )
+                refund_user.ai_free_uses_today = max(
+                    0, DAILY_FREE_TOKEN_ALLOCATION - refund_user.daily_free_ai_tokens
+                )
             else:
-                refund_user.ai_tokens = int(refund_user.ai_tokens or 0) + 1
+                refund_user.premium_ai_tokens = int(getattr(refund_user, "premium_ai_tokens", 0) or 0) + 1
+                refund_user.ai_tokens = refund_user.premium_ai_tokens
             await db.commit()
     except Exception as refund_exc:
         logger.error(f"Critical: failed to refund AI charge for user {user_id}: {refund_exc}")
@@ -180,26 +222,14 @@ async def get_ai_quota_and_tokens(
     current_user: AuthenticatedUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Returns current user's DB-backed daily free AI uses (with dynamic limit) and VIP token balance."""
+    """Returns unified DB-backed daily free AI tokens and permanent premium AI token balance."""
     _, db_user = await _ensure_and_lock_user(db, current_user)
     effective_role = await resolve_authoritative_role(current_user, db)
-    today = datetime.now(timezone.utc).date()
-    last_reset = _normalize_date(db_user.ai_last_reset_date)
-    daily_limit = _get_daily_free_limit()
-
-    used_today = int(db_user.ai_free_uses_today or 0)
-    if last_reset is None or last_reset < today:
-        db_user.ai_free_uses_today = 0
-        db_user.ai_last_reset_date = today
-        await db.commit()
-        used_today = 0
+    await sync_user_daily_tokens(db, db_user)
 
     return AiBalanceResponseSchema(
         role=effective_role,
-        ai_free_uses_today=used_today,
-        ai_daily_free_limit=daily_limit,
-        ai_free_remaining_today=max(0, daily_limit - used_today),
-        ai_tokens=int(db_user.ai_tokens or 0),
+        **_token_balance_payload(db_user),
     )
 
 
@@ -254,19 +284,10 @@ async def analyze_superchart_with_ai(
     norm_symbol = payload.symbol.strip().upper()
     norm_tf = payload.timeframe.strip()
     shapes_list = [s.model_dump() for s in payload.shapes]
-    daily_limit = _get_daily_free_limit()
 
-    effective_role = await resolve_authoritative_role(current_user, db)
+    await resolve_authoritative_role(current_user, db)
     repo, db_user = await _ensure_and_lock_user(db, current_user)
-
-    today = datetime.now(timezone.utc).date()
-    last_reset = _normalize_date(db_user.ai_last_reset_date)
-
-    # Reset daily counter on new day even before cache check so displayed remaining quota is accurate
-    if effective_role == "USER" and (last_reset is None or last_reset < today):
-        db_user.ai_free_uses_today = 0
-        db_user.ai_last_reset_date = today
-        await db.commit()
+    await sync_user_daily_tokens(db, db_user)
 
     # Conditional Smart Cache: ONLY bare charts (len(shapes) == 0) are cached; cache hits consume 0 quota/tokens
     if not shapes_list:
@@ -282,16 +303,12 @@ async def analyze_superchart_with_ai(
                 )
             )
             await db.commit()
-            used_today = int(db_user.ai_free_uses_today or 0)
             return AnalyzeChartResponseSchema(
                 **cached_result,
-                ai_free_uses_today=used_today,
-                ai_daily_free_limit=daily_limit,
-                ai_free_remaining_today=max(0, daily_limit - used_today),
-                ai_tokens=int(db_user.ai_tokens or 0),
+                **_token_balance_payload(db_user),
             )
 
-    charge_mode = await _charge_ai_quota(db, repo, db_user, effective_role, daily_limit)
+    charge_mode = await _charge_ai_quota(db, db_user)
 
     try:
         result = await AIService.analyze_chart(
@@ -319,13 +336,9 @@ async def analyze_superchart_with_ai(
     )
     await db.commit()
 
-    used_today = int(db_user.ai_free_uses_today or 0)
     return AnalyzeChartResponseSchema(
         **result,
-        ai_free_uses_today=used_today,
-        ai_daily_free_limit=daily_limit,
-        ai_free_remaining_today=max(0, daily_limit - used_today),
-        ai_tokens=int(db_user.ai_tokens or 0),
+        **_token_balance_payload(db_user),
     )
 
 
@@ -344,16 +357,9 @@ async def analyze_resilience_with_ai(
             detail="بازه زمانی انتخابی معتبر نیست (فقط 1d، 1w، 1m یا 1y).",
         )
 
-    daily_limit = _get_daily_free_limit()
-    effective_role = await resolve_authoritative_role(current_user, db)
+    await resolve_authoritative_role(current_user, db)
     repo, db_user = await _ensure_and_lock_user(db, current_user)
-
-    today = datetime.now(timezone.utc).date()
-    last_reset = _normalize_date(db_user.ai_last_reset_date)
-    if effective_role == "USER" and (last_reset is None or last_reset < today):
-        db_user.ai_free_uses_today = 0
-        db_user.ai_last_reset_date = today
-        await db.commit()
+    await sync_user_daily_tokens(db, db_user)
 
     snapshot = getattr(request.app.state, "global_resilience_data", None)
     if not snapshot or not snapshot.get("updatedAt"):
@@ -362,7 +368,7 @@ async def analyze_resilience_with_ai(
             request.app.state.global_resilience_data = warmed
             snapshot = warmed
 
-    charge_mode = await _charge_ai_quota(db, repo, db_user, effective_role, daily_limit)
+    charge_mode = await _charge_ai_quota(db, db_user)
 
     try:
         result = await AIService.analyze_resilience(snapshot, timeframe=tf)
@@ -384,11 +390,7 @@ async def analyze_resilience_with_ai(
     )
     await db.commit()
 
-    used_today = int(db_user.ai_free_uses_today or 0)
     return AnalyzeResilienceResponseSchema(
         **result,
-        ai_free_uses_today=used_today,
-        ai_daily_free_limit=daily_limit,
-        ai_free_remaining_today=max(0, daily_limit - used_today),
-        ai_tokens=int(db_user.ai_tokens or 0),
+        **_token_balance_payload(db_user),
     )

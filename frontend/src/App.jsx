@@ -3,7 +3,6 @@ import { api, getTelegramUserProfile } from './api/client';
 import VipUpgradeModal from './components/VipUpgradeModal';
 import AdminCustomerPanel from './components/AdminCustomerPanel';
 import VipWelcomeModal, { VIP_WELCOME_DISMISSED_KEY } from './components/VipWelcomeModal';
-import VipChartOverlay from './components/VipChartOverlay';
 import SuperchartView from './components/SuperchartView';
 import TermsOfServiceModal from './components/TermsOfServiceModal';
 import AccordionHistoryItem from './components/AccordionHistoryItem';
@@ -13,6 +12,26 @@ import BottomNav from './components/BottomNav';
 import PortfolioBuilder, { equalizeAllocations } from './components/PortfolioBuilder';
 import PortfolioDetailView from './components/PortfolioDetailView';
 import { t } from './locales';
+
+const consumePendingPortfolioFromStorage = () => {
+  try {
+    const rawPending = window.localStorage.getItem('pendingPortfolio');
+    if (!rawPending) return null;
+    const parsedPending = JSON.parse(rawPending);
+    if (!parsedPending || !Array.isArray(parsedPending.items) || parsedPending.items.length === 0) {
+      return null;
+    }
+    window.localStorage.removeItem('pendingPortfolio');
+    return {
+      editingPortfolioId: parsedPending.editingPortfolioId ?? null,
+      editingPortfolioName: parsedPending.editingPortfolioName || '',
+      totalCapital: String(parsedPending.totalCapital ?? '1000'),
+      items: parsedPending.items,
+    };
+  } catch (e) {
+    return null;
+  }
+};
 
 const FALLBACK_PAIRS = [
   { symbol: 'BTCUSDT', label: 'BTC / USDT', base: 'BTC', icon: '\u20bf', color: 'text-yellow-500 bg-yellow-500/10', defaultPrice: '64250.00', step: 5 },
@@ -153,6 +172,8 @@ const App = () => {
   const [vipModalMode, setVipModalMode] = useState('vip');
   const [bootstrapLoaded, setBootstrapLoaded] = useState(false);
   const [sessionExpiredMessage, setSessionExpiredMessage] = useState(null);
+  const [appBroadcast, setAppBroadcast] = useState(null);
+  const [dismissedBroadcastId, setDismissedBroadcastId] = useState(null);
   const [isVipWelcomeOpen, setIsVipWelcomeOpen] = useState(false);
   const [aiFreeUsesToday, setAiFreeUsesToday] = useState(0);
   const [aiDailyFreeLimit, setAiDailyFreeLimit] = useState(5);
@@ -327,8 +348,21 @@ const App = () => {
         if (typeof data.user?.aiDailyFreeLimit === 'number') {
           setAiDailyFreeLimit(data.user.aiDailyFreeLimit);
         }
-        if (typeof data.user?.aiTokens === 'number') {
+        if (typeof data.user?.premiumAiTokens === 'number') {
+          setAiTokens(data.user.premiumAiTokens);
+        } else if (typeof data.user?.aiTokens === 'number') {
           setAiTokens(data.user.aiTokens);
+        }
+        if (data.appBroadcast !== undefined) {
+          setAppBroadcast(data.appBroadcast);
+        }
+        const effectiveVip = Boolean(data.user?.isVip) || data.user?.role === 'VIP' || data.user?.role === 'ADMIN';
+        if (effectiveVip) {
+          const restored = consumePendingPortfolioFromStorage();
+          if (restored) {
+            portfolioBuilderRef.current = restored;
+            setPortfolioBuilderState(restored);
+          }
         }
         if (typeof data.user?.hasAcceptedTos === 'boolean') {
           setHasAcceptedTos(data.user.hasAcceptedTos);
@@ -1616,6 +1650,25 @@ const App = () => {
 
       {/* Responsive App Shell: Full-height pinned dock on mobile & Telegram Desktop */}
       <div style={{ paddingTop: 'calc(var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px))' }} className="w-full h-full max-w-full sm:max-w-xl md:max-w-3xl lg:max-w-4xl bg-gray-900 sm:border-x border-gray-800/80 shadow-2xl overflow-hidden flex flex-col relative">
+        {appBroadcast?.active && appBroadcast?.message && dismissedBroadcastId !== appBroadcast.id && (
+          <div
+            dir="rtl"
+            className="shrink-0 bg-gradient-to-l from-amber-500/20 via-amber-500/15 to-amber-500/10 border-b border-amber-500/35 px-3.5 py-2 flex items-center justify-between gap-2 text-xs text-amber-200 z-30"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="shrink-0">📢</span>
+              <span className="font-bold leading-relaxed break-words">{appBroadcast.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDismissedBroadcastId(appBroadcast.id)}
+              aria-label="بستن اطلاعیه"
+              className="shrink-0 px-1.5 py-0.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-xs font-bold"
+            >
+              ✕
+            </button>
+          </div>
+        )}
         
         {/* ==================== TAB 0: HOME DASHBOARD (صفحه اصلی) ==================== */}
         {activeTab === 'home' && (
@@ -1929,6 +1982,11 @@ const App = () => {
                 onAddCoin={addCoinToPortfolio}
                 symbols={unifiedDirectorySymbols}
                 marketPrices={marketPrices}
+                isVip={userRole === 'VIP' || userRole === 'ADMIN'}
+                onRequireVipPaywall={() => {
+                  setVipModalMode('vip');
+                  setIsVipModalOpen(true);
+                }}
                 onPortfolioSaved={(saved, wasEditing) => {
                   loadSavedPortfolios();
                   if (wasEditing && saved) {
@@ -3317,6 +3375,7 @@ const App = () => {
             isSavingTemplate={isSavingTemplate}
             templateFeedback={templateFeedback}
             onSaveTemplate={handleSaveAdminTemplate}
+            onBroadcastUpdated={setAppBroadcast}
           />
         )}
 
@@ -3347,35 +3406,27 @@ const App = () => {
           />
         )}
 
-        {/* ==================== TAB 4C: INTERACTIVE SUPERCHART (STRICT VIP/ADMIN GATE) ==================== */}
+        {/* ==================== TAB 4C: INTERACTIVE SUPERCHART (FREE ACCESS FOR ALL USERS) ==================== */}
         {activeTab === 'superchart' && (
-          bootstrapLoaded && (userRole === 'VIP' || userRole === 'ADMIN') ? (
-            <SuperchartView
-              pairs={unifiedDirectorySymbols}
-              marketPrices={marketPrices}
-              initialSymbol={selectedPair?.symbol || 'BTCUSDT'}
-              initialTimeframe={superchartTimeframe}
-              userRole={userRole}
-              initialAiFreeUsesToday={aiFreeUsesToday}
-              initialAiDailyFreeLimit={aiDailyFreeLimit}
-              initialAiTokens={aiTokens}
-              onAiBalanceChange={(usedToday, tokens, limitVal) => {
-                if (typeof usedToday === 'number') setAiFreeUsesToday(usedToday);
-                if (typeof tokens === 'number') setAiTokens(tokens);
-                if (typeof limitVal === 'number') setAiDailyFreeLimit(limitVal);
-              }}
-              onOpenVipModal={() => { setVipModalMode('vip'); setIsVipModalOpen(true); }}
-              onOpenTokenCheckout={() => { setVipModalMode('tokens'); setIsVipModalOpen(true); }}
-              onOpenResilience={() => setActiveTab('resilience')}
-              onAddToPortfolio={addCoinToPortfolio}
-              onForceVipLock={() => {
-                setUserRole('USER');
-                setSubscriptionEndDate(null);
-              }}
-            />
-          ) : (
-            <VipChartOverlay onOpenVipModal={() => setIsVipModalOpen(true)} />
-          )
+          <SuperchartView
+            pairs={unifiedDirectorySymbols}
+            marketPrices={marketPrices}
+            initialSymbol={selectedPair?.symbol || 'BTCUSDT'}
+            initialTimeframe={superchartTimeframe}
+            userRole={userRole}
+            initialAiFreeUsesToday={aiFreeUsesToday}
+            initialAiDailyFreeLimit={aiDailyFreeLimit}
+            initialAiTokens={aiTokens}
+            onAiBalanceChange={(usedToday, tokens, limitVal) => {
+              if (typeof usedToday === 'number') setAiFreeUsesToday(usedToday);
+              if (typeof tokens === 'number') setAiTokens(tokens);
+              if (typeof limitVal === 'number') setAiDailyFreeLimit(limitVal);
+            }}
+            onOpenVipModal={() => { setVipModalMode('vip'); setIsVipModalOpen(true); }}
+            onOpenTokenCheckout={() => { setVipModalMode('tokens'); setIsVipModalOpen(true); }}
+            onOpenResilience={() => setActiveTab('resilience')}
+            onAddToPortfolio={addCoinToPortfolio}
+          />
         )}
 
         {/* ==================== BOTTOM NAVIGATION BAR & TOOLS DRAWER ==================== */}
@@ -3423,6 +3474,14 @@ const App = () => {
           setUserRole(newRole);
           setSubscriptionEndDate(newEnd);
           if (typeof nextTokens === 'number') setAiTokens(nextTokens);
+          if (newRole === 'VIP' || newRole === 'ADMIN') {
+            const restored = consumePendingPortfolioFromStorage();
+            if (restored) {
+              updatePortfolioBuilderState(restored);
+              setCalcSubTab('portfolio');
+              setActiveTab('calc');
+            }
+          }
         }}
       />
 

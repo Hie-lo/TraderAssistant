@@ -46,6 +46,16 @@ async def ensure_schema_columns(conn: AsyncConnection) -> None:
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS ai_free_uses_today INTEGER NOT NULL DEFAULT 0"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS ai_last_reset_date DATE NOT NULL DEFAULT CURRENT_DATE"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS ai_tokens INTEGER NOT NULL DEFAULT 0"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS daily_free_ai_tokens INTEGER NOT NULL DEFAULT 3"))
+        pg_user_cols = (
+            await conn.execute(
+                text("SELECT column_name FROM information_schema.columns WHERE table_name = 'users'")
+            )
+        ).scalars().all()
+        if "premium_ai_tokens" not in pg_user_cols:
+            await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS premium_ai_tokens INTEGER NOT NULL DEFAULT 0"))
+            await conn.execute(text("UPDATE users SET premium_ai_tokens = COALESCE(ai_tokens, 0) WHERE premium_ai_tokens = 0 AND COALESCE(ai_tokens, 0) > 0"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_free_token_reset DATE NOT NULL DEFAULT CURRENT_DATE"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS has_accepted_tos BOOLEAN NOT NULL DEFAULT FALSE"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS tos_accepted_at TIMESTAMPTZ"))
         await conn.execute(text("ALTER TABLE payments ADD COLUMN IF NOT EXISTS payment_type VARCHAR(32) NOT NULL DEFAULT 'VIP_SUBSCRIPTION'"))
@@ -82,6 +92,15 @@ async def ensure_schema_columns(conn: AsyncConnection) -> None:
                 await conn.execute(text("UPDATE users SET ai_last_reset_date = CURRENT_DATE WHERE ai_last_reset_date IS NULL"))
             if "ai_tokens" not in col_names:
                 await conn.execute(text("ALTER TABLE users ADD COLUMN ai_tokens INTEGER NOT NULL DEFAULT 0"))
+            if "daily_free_ai_tokens" not in col_names:
+                await conn.execute(text("ALTER TABLE users ADD COLUMN daily_free_ai_tokens INTEGER NOT NULL DEFAULT 3"))
+            if "premium_ai_tokens" not in col_names:
+                await conn.execute(text("ALTER TABLE users ADD COLUMN premium_ai_tokens INTEGER NOT NULL DEFAULT 0"))
+                if "ai_tokens" in col_names:
+                    await conn.execute(text("UPDATE users SET premium_ai_tokens = COALESCE(ai_tokens, 0) WHERE COALESCE(ai_tokens, 0) > 0"))
+            if "last_free_token_reset" not in col_names:
+                await conn.execute(text("ALTER TABLE users ADD COLUMN last_free_token_reset DATE"))
+                await conn.execute(text("UPDATE users SET last_free_token_reset = CURRENT_DATE WHERE last_free_token_reset IS NULL"))
             if "has_accepted_tos" not in col_names:
                 await conn.execute(text("ALTER TABLE users ADD COLUMN has_accepted_tos BOOLEAN NOT NULL DEFAULT 0"))
             if "tos_accepted_at" not in col_names:

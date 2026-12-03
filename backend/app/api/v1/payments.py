@@ -56,7 +56,7 @@ async def get_vip_plans_and_status(
         vip_bundled_ai_tokens=pub_cfg["vipBundledAiTokens"],
         ai_token_packs=pub_cfg["aiTokenPacks"],
         role=effective_role,
-        ai_tokens=int(db_user.ai_tokens or 0) if db_user else 0,
+        ai_tokens=int(getattr(db_user, "premium_ai_tokens", 0) or 0) if db_user else 0,
         subscription_end_date=(
             db_user.subscription_end_date.isoformat()
             if db_user and db_user.subscription_end_date
@@ -87,11 +87,6 @@ async def submit_vip_payment(
 ):
     """Submits a VIP subscription OR standalone AI Token Pack receipt image for admin review."""
     norm_type = (payment_type or PAYMENT_TYPE_VIP).strip().upper()
-    if norm_type == PAYMENT_TYPE_AI_TOKENS:
-        effective_role = await resolve_authoritative_role(current_user, db)
-        if effective_role not in ("VIP", "ADMIN"):
-            raise AuthorizationError("خرید بسته‌های توکن هوش مصنوعی فقط برای کاربران VIP فعال است.")
-
     file_bytes = await file.read()
     payment = await SubscriptionService.submit_payment(
         session=db,

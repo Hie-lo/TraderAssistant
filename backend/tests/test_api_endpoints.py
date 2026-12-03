@@ -906,19 +906,19 @@ async def test_superchart_klines_vip_gating_and_failsafe_503(monkeypatch):
 
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            # 1. Free USER blocked -> 403
-            app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
-                id=uid_user, first_name="FreeUser", role="USER"
-            )
-            r_free = await ac.get("/api/v1/market/klines?symbol=BTCUSDT&timeframe=15m", headers=headers)
-            assert r_free.status_code == 403
-
-            # 2. Active VIP succeeds -> 200
+            # 1. Free USER can access Superchart klines freely (Phase 4: chart is 100% free)
             sample_bars = [
                 {"timestamp": 1700000000000 + i * 900000, "open": 60000.0, "high": 60100.0, "low": 59900.0, "close": 60050.0, "volume": 12.5}
                 for i in range(25)
             ]
             monkeypatch.setattr(MarketService, "fetch_live_ohlcv_strict", AsyncMock(return_value=sample_bars))
+            app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+                id=uid_user, first_name="FreeUser", role="USER"
+            )
+            r_free = await ac.get("/api/v1/market/klines?symbol=BTCUSDT&timeframe=15m", headers=headers)
+            assert r_free.status_code == 200
+
+            # 2. Active VIP succeeds -> 200
             app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
                 id=uid_vip, first_name="VipUser", role="USER"
             )
@@ -953,15 +953,16 @@ async def test_superchart_klines_vip_gating_and_failsafe_503(monkeypatch):
             assert len(alert_calls) == 1
             assert "Binance timeout" in alert_calls[0][0]
 
-            # 4. Expired VIP blocked -> 403
+            # 4. Expired VIP still accesses free chart -> 200 (banned user gets 403 via AccessControl)
             async with AsyncSessionLocal() as session:
                 repo = UserRepository(session)
                 vip_row = await repo.get_by_id(uid_vip)
                 await repo.update_vip_subscription(
                     vip_row, role="VIP", subscription_end_date=datetime.now(timezone.utc) - timedelta(minutes=5)
                 )
+            monkeypatch.setattr(MarketService, "fetch_live_ohlcv_strict", AsyncMock(return_value=sample_bars))
             r_exp = await ac.get("/api/v1/market/klines?symbol=BTCUSDT&timeframe=15m", headers=headers)
-            assert r_exp.status_code == 403
+            assert r_exp.status_code == 200
     finally:
         app.dependency_overrides.pop(get_current_user, None)
         async with AsyncSessionLocal() as session:
@@ -1005,12 +1006,12 @@ def test_superchart_websocket_stream_vip_gating_and_push(monkeypatch):
                 ws.receive_json()
         assert bad_auth_exc.value.code == 4401
 
-        # 2. Normal USER denied (4403 close) even with valid JWT
-        with pytest.raises(WebSocketDisconnect) as exc_info:
-            with client.websocket_connect("/api/v1/market/stream?symbol=BTCUSDT&timeframe=15m") as ws:
-                ws.send_json({"type": "auth", "token": free_token})
-                ws.receive_json()
-        assert exc_info.value.code == 4403
+        # 2. Free USER also has stream access freely when chart is free
+        with client.websocket_connect("/api/v1/market/stream?symbol=BTCUSDT&timeframe=15m") as ws_free:
+            ws_free.send_json({"type": "auth", "token": free_token})
+            free_msg = ws_free.receive_json()
+            assert free_msg["timestamp"] == 1700000900000
+            assert free_msg["close"] == 60210.0
 
         # 3. ADMIN/VIP first-message JWT auth receives initial snapshot + streamed live tick with ms timestamp
         with client.websocket_connect("/api/v1/market/stream?symbol=BTCUSDT&timeframe=15m") as ws:

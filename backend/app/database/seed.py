@@ -1,7 +1,7 @@
 from typing import Dict, Any
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
-from app.models.system import SystemSetting
+from app.models.system import SystemSetting, TokenPlan
 from app.core.logger import logger
 
 DEFAULT_PAIRS = [
@@ -95,13 +95,14 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "3": 750000,
         "6": 1350000
     },
-    "ai_daily_free_limit": 5,
-    "vip_bundle_tokens": 50,
+    "ai_daily_free_limit": 3,
+    "vip_bundle_tokens": 30,
     "vip_bundled_ai_tokens": {
-        "1": 50,
-        "3": 200,
-        "6": 500
+        "1": 30,
+        "3": 30,
+        "6": 30
     },
+    "app_broadcast": None,
     "ai_token_packs": {
         "50": {"id": "50", "tokens": 50, "price": 120000, "label": "بسته ۵۰ توکن AI"},
         "100": {"id": "100", "tokens": 100, "price": 210000, "label": "بسته ۱۰۰ توکن AI"},
@@ -141,3 +142,19 @@ async def seed_initial_settings(session: AsyncSession) -> None:
         logger.info(f"Seeded {created_count} default system settings into database.")
     else:
         logger.debug("System settings already seeded.")
+
+    existing_plans = (await session.execute(select(TokenPlan))).scalars().all()
+    if not existing_plans:
+        default_packs = DEFAULT_SETTINGS["ai_token_packs"]
+        for pid, pack in default_packs.items():
+            session.add(
+                TokenPlan(
+                    id=str(pid),
+                    tokens=int(pack["tokens"]),
+                    price=int(pack["price"]),
+                    label=str(pack["label"]),
+                    is_active=True,
+                )
+            )
+        await session.commit()
+        logger.info(f"Seeded {len(default_packs)} default TokenPlan rows.")

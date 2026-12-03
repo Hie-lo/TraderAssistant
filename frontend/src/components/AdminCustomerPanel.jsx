@@ -20,8 +20,13 @@ export default function AdminCustomerPanel({
   isSavingTemplate,
   templateFeedback,
   onSaveTemplate,
+  onBroadcastUpdated,
 }) {
-  const [subTab, setSubTab] = useState('payments'); // 'payments' | 'users' | 'settings'
+  const [subTab, setSubTab] = useState('payments'); // 'payments' | 'users' | 'broadcast' | 'settings'
+  const [broadcastMode, setBroadcastMode] = useState('app'); // 'app' | 'bot'
+  const [broadcastText, setBroadcastText] = useState('');
+  const [sendingBroadcast, setSendingBroadcast] = useState(false);
+
   const [payments, setPayments] = useState([]);
   const [paymentFilter, setPaymentFilter] = useState('PENDING');
   const [loadingPayments, setLoadingPayments] = useState(false);
@@ -33,15 +38,19 @@ export default function AdminCustomerPanel({
   const [editingVipUser, setEditingVipUser] = useState(null);
   const [vipDaysInput, setVipDaysInput] = useState('30');
   const [vipExactDateInput, setVipExactDateInput] = useState('');
+  const [addTokenAmount, setAddTokenAmount] = useState('30');
+  const [addingTokens, setAddingTokens] = useState(false);
 
   const [cardNumber, setCardNumber] = useState('');
   const [cardName, setCardName] = useState('');
   const [price1m, setPrice1m] = useState('290000');
   const [price3m, setPrice3m] = useState('750000');
   const [price6m, setPrice6m] = useState('1350000');
-  const [aiDailyFreeLimit, setAiDailyFreeLimit] = useState('5');
-  const [vipBundleTokens, setVipBundleTokens] = useState('50');
+  const [aiDailyFreeLimit, setAiDailyFreeLimit] = useState('3');
+  const [vipBundleTokens, setVipBundleTokens] = useState('30');
   const [savingAiSettings, setSavingAiSettings] = useState(false);
+  const [tokenPlans, setTokenPlans] = useState([]);
+  const [savingTokenPlans, setSavingTokenPlans] = useState(false);
   const [adminToast, setAdminToast] = useState(null);
 
   const loadPayments = async (filterVal = paymentFilter) => {
@@ -70,9 +79,10 @@ export default function AdminCustomerPanel({
 
   const loadVipConfig = async () => {
     try {
-      const [res, aiCfg] = await Promise.all([
+      const [res, aiCfg, plansList] = await Promise.all([
         api.getVipPlans(),
         api.getAiSettings().catch(() => null),
+        api.getAdminTokenPlans().catch(() => []),
       ]);
       setCardNumber(res.adminCardNumber || '');
       setCardName(res.adminCardName || '');
@@ -81,8 +91,11 @@ export default function AdminCustomerPanel({
       setPrice3m(String(prices['3'] ?? prices[3] ?? 750000));
       setPrice6m(String(prices['6'] ?? prices[6] ?? 1350000));
       if (aiCfg) {
-        setAiDailyFreeLimit(String(aiCfg.aiDailyFreeLimit ?? 5));
-        setVipBundleTokens(String(aiCfg.vipBundleTokens ?? 50));
+        setAiDailyFreeLimit(String(aiCfg.aiDailyFreeLimit ?? 3));
+        setVipBundleTokens(String(aiCfg.vipBundleTokens ?? 30));
+      }
+      if (Array.isArray(plansList) && plansList.length > 0) {
+        setTokenPlans(plansList.map((p) => ({ ...p, price: String(p.price) })));
       }
     } catch (err) {
       console.warn('Failed to load VIP config:', err);
@@ -165,16 +178,114 @@ export default function AdminCustomerPanel({
       setUsers((prev) =>
         prev.map((row) =>
           row.id === editingVipUser.id
-            ? { ...row, role: res.role, subscriptionEndDate: res.subscriptionEndDate }
+            ? {
+                ...row,
+                role: res.role,
+                subscriptionEndDate: res.subscriptionEndDate,
+                premiumAiTokens: res.premiumAiTokens ?? row.premiumAiTokens,
+              }
             : row
         )
       );
       setEditingVipUser((prev) =>
-        prev ? { ...prev, role: res.role, subscriptionEndDate: res.subscriptionEndDate } : null
+        prev
+          ? {
+              ...prev,
+              role: res.role,
+              subscriptionEndDate: res.subscriptionEndDate,
+              premiumAiTokens: res.premiumAiTokens ?? prev.premiumAiTokens,
+            }
+          : null
       );
       setAdminToast({ type: 'success', msg: `اشتراک VIP کاربر ${editingVipUser.firstName} به‌روزرسانی شد.` });
     } catch (err) {
       setAdminToast({ type: 'error', msg: err.message });
+    }
+  };
+
+  const handleManualAddTokens = async () => {
+    if (!editingVipUser || addingTokens) return;
+    const amt = parseInt(addTokenAmount, 10);
+    if (!(amt > 0)) {
+      setAdminToast({ type: 'error', msg: 'تعداد توکن باید بزرگتر از صفر باشد.' });
+      return;
+    }
+    setAddingTokens(true);
+    setAdminToast(null);
+    try {
+      const res = await api.addAdminUserTokens(editingVipUser.id, amt);
+      setUsers((prev) =>
+        prev.map((row) =>
+          row.id === editingVipUser.id ? { ...row, premiumAiTokens: res.premiumAiTokens } : row
+        )
+      );
+      setEditingVipUser((prev) =>
+        prev ? { ...prev, premiumAiTokens: res.premiumAiTokens } : null
+      );
+      setAdminToast({
+        type: 'success',
+        msg: `${amt} توکن پرمیوم به حساب ${editingVipUser.firstName} اضافه شد (موجودی: ${res.premiumAiTokens}).`,
+      });
+    } catch (err) {
+      setAdminToast({ type: 'error', msg: err.message || 'خطا در افزودن توکن' });
+    } finally {
+      setAddingTokens(false);
+    }
+  };
+
+  const handleSendBroadcast = async (clearInApp = false) => {
+    const clean = clearInApp ? '' : broadcastText.trim();
+    if (!clearInApp && !clean) {
+      setAdminToast({ type: 'error', msg: 'لطفاً متن پیام همگانی را وارد کنید.' });
+      return;
+    }
+    setSendingBroadcast(true);
+    setAdminToast(null);
+    try {
+      if (broadcastMode === 'app') {
+        const res = await api.sendAppBroadcast(clean);
+        onBroadcastUpdated?.(res.broadcast || null);
+        setAdminToast({
+          type: 'success',
+          msg: clearInApp ? 'پیام درون‌برنامه‌ای غیرفعال شد.' : 'پیام درون‌برنامه‌ای برای همه کاربران منتشر شد!',
+        });
+        if (!clearInApp) setBroadcastText('');
+      } else {
+        const res = await api.sendBotBroadcast(clean);
+        setAdminToast({
+          type: 'success',
+          msg: `پیام به ربات تلگرام ارسال شد (${res.sent ?? 0} موفق از ${res.total ?? 0} کاربر).`,
+        });
+        setBroadcastText('');
+      }
+    } catch (err) {
+      setAdminToast({ type: 'error', msg: err.message || 'خطا در ارسال پیام همگانی' });
+    } finally {
+      setSendingBroadcast(false);
+    }
+  };
+
+  const handleSaveTokenPlans = async () => {
+    if (savingTokenPlans || tokenPlans.length === 0) return;
+    setSavingTokenPlans(true);
+    setAdminToast(null);
+    try {
+      const payload = tokenPlans.map((p) => ({
+        id: String(p.id),
+        tokens: Math.max(1, parseInt(p.tokens, 10) || 1),
+        price: Math.max(1000, parseInt(p.price, 10) || 1000),
+        label: String(p.label || '').trim() || `بسته ${p.tokens} توکن AI`,
+        isActive: p.isActive !== false,
+      }));
+      const res = await api.updateAdminTokenPlans(payload);
+      if (Array.isArray(res.plans)) {
+        setTokenPlans(res.plans.map((p) => ({ ...p, price: String(p.price) })));
+      }
+      setAdminToast({ type: 'success', msg: 'قیمت و مشخصات بسته‌های توکن در پایگاه‌داده ذخیره شد!' });
+    } catch (err) {
+      setAdminToast({ type: 'error', msg: err.message || 'خطا در ذخیره تعرفه بسته‌های توکن' });
+    } finally {
+      setSavingTokenPlans(false);
     }
   };
 
@@ -239,10 +350,11 @@ export default function AdminCustomerPanel({
       </div>
 
       {/* Admin Sub-Navigation */}
-      <div className="grid grid-cols-3 gap-1.5 bg-gray-950 p-1 rounded-xl border border-gray-800">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-gray-950 p-1 rounded-xl border border-gray-800">
         {[
           { id: 'payments', label: '💳 فیش‌های VIP' },
           { id: 'users', label: '👥 کاربران' },
+          { id: 'broadcast', label: '📢 پیام همگانی' },
           { id: 'settings', label: '⚙️ قالب و تعرفه' },
         ].map((tab) => (
           <button
@@ -419,6 +531,9 @@ export default function AdminCustomerPanel({
                       <span className="text-[10px] text-gray-500 font-mono block mt-0.5">
                         ID: {u.id} • معاملات: {u.tradesCount} • انقضا VIP: {formatDateFa(u.subscriptionEndDate)}
                       </span>
+                      <span className="text-[10px] text-violet-300/90 font-mono block mt-0.5">
+                        توکن روزانه: {u.dailyFreeAiTokens ?? 3} • توکن پرمیوم: {u.premiumAiTokens ?? 0}
+                      </span>
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -466,8 +581,36 @@ export default function AdminCustomerPanel({
                   <button type="button" onClick={() => setEditingVipUser(null)} className="text-gray-400 hover:text-white px-1">✕</button>
                 </div>
 
-                <div className="text-[11px] text-gray-400 bg-gray-950 p-2.5 rounded-xl border border-gray-800">
-                  نقش فعلی: <b className="text-amber-300">{editingVipUser.role}</b> | انقضا: <b className="text-white">{formatDateFa(editingVipUser.subscriptionEndDate)}</b>
+                <div className="text-[11px] text-gray-400 bg-gray-950 p-2.5 rounded-xl border border-gray-800 space-y-1">
+                  <div>
+                    نقش فعلی: <b className="text-amber-300">{editingVipUser.role}</b> | انقضا: <b className="text-white">{formatDateFa(editingVipUser.subscriptionEndDate)}</b>
+                  </div>
+                  <div>
+                    توکن پرمیوم: <b className="text-violet-300 font-mono">{editingVipUser.premiumAiTokens ?? 0}</b> | رایگان روزانه: <b className="text-emerald-300 font-mono">{editingVipUser.dailyFreeAiTokens ?? 3}</b>
+                  </div>
+                </div>
+
+                {/* Manual Add Premium AI Tokens */}
+                <div className="space-y-1.5">
+                  <label className="text-[11px] text-violet-300 font-bold block">افزودن توکن پرمیوم هوش مصنوعی (AI):</label>
+                  <div className="flex gap-1.5">
+                    <input
+                      dir="ltr"
+                      type="number"
+                      min="1"
+                      value={addTokenAmount}
+                      onChange={(e) => setAddTokenAmount(e.target.value)}
+                      className="w-24 bg-gray-950 border border-gray-700 rounded-lg px-2 py-1.5 text-xs text-center font-mono text-white"
+                    />
+                    <button
+                      type="button"
+                      disabled={addingTokens}
+                      onClick={handleManualAddTokens}
+                      className="flex-1 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-60 text-white text-xs font-bold"
+                    >
+                      {addingTokens ? 'در حال ثبت...' : '+ افزودن توکن پرمیوم'}
+                    </button>
+                  </div>
                 </div>
 
                 {/* Add / Subtract Days */}
@@ -549,7 +692,87 @@ export default function AdminCustomerPanel({
         </div>
       )}
 
-      {/* ==================== SUB-TAB 3: VIP PRICING & CHANNEL TEMPLATE ==================== */}
+      {/* ==================== SUB-TAB 3: ADMIN BROADCAST SYSTEM ==================== */}
+      {subTab === 'broadcast' && (
+        <div className="bg-gray-950 border border-gray-800 rounded-2xl p-3.5 sm:p-4 space-y-3.5">
+          <div>
+            <h3 className="text-xs sm:text-sm font-extrabold text-amber-300">📢 پیام همگانی به کاربران</h3>
+            <span className="text-[10px] text-gray-400 block mt-0.5">
+              ارسال بنر هشدار درون‌برنامه‌ای یا پیام مستقیم از طریق ربات تلگرام
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5 bg-gray-900 p-1 rounded-xl border border-gray-800">
+            <button
+              type="button"
+              onClick={() => setBroadcastMode('app')}
+              className={`py-2 rounded-lg text-xs font-bold transition-all ${
+                broadcastMode === 'app'
+                  ? 'bg-amber-500 text-gray-950 shadow'
+                  : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              📱 ارسال درون‌برنامه‌ای
+            </button>
+            <button
+              type="button"
+              onClick={() => setBroadcastMode('bot')}
+              className={`py-2 rounded-lg text-xs font-bold transition-all ${
+                broadcastMode === 'bot'
+                  ? 'bg-indigo-600 text-white shadow'
+                  : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              🤖 ارسال به ربات تلگرام
+            </button>
+          </div>
+
+          <textarea
+            dir="rtl"
+            rows="4"
+            value={broadcastText}
+            onChange={(e) => setBroadcastText(e.target.value)}
+            placeholder={
+              broadcastMode === 'app'
+                ? 'متن اعلان بالای صفحه مینی‌اپ را بنویسید...'
+                : 'متن پیام همگانی جهت ارسال به پیوی همه کاربران در ربات تلگرام...'
+            }
+            className="w-full bg-gray-900 border border-gray-700 focus:border-amber-500 rounded-xl p-3 text-xs text-white outline-none leading-relaxed"
+          />
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={sendingBroadcast || !broadcastText.trim()}
+              onClick={() => handleSendBroadcast(false)}
+              className={`flex-1 py-2.5 rounded-xl font-extrabold text-xs disabled:opacity-50 transition-colors ${
+                broadcastMode === 'app'
+                  ? 'bg-amber-500 hover:bg-amber-400 text-gray-950'
+                  : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+              }`}
+            >
+              {sendingBroadcast
+                ? 'در حال ارسال...'
+                : broadcastMode === 'app'
+                ? 'انتشار بنر درون‌برنامه‌ای'
+                : 'ارسال پیام همگانی به ربات'}
+            </button>
+
+            {broadcastMode === 'app' && (
+              <button
+                type="button"
+                disabled={sendingBroadcast}
+                onClick={() => handleSendBroadcast(true)}
+                className="px-3.5 py-2.5 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-300 font-bold text-xs"
+              >
+                حذف بنر فعال
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ==================== SUB-TAB 4: VIP PRICING, TOKEN PLANS & CHANNEL TEMPLATE ==================== */}
       {subTab === 'settings' && (
         <div className="space-y-4">
           {/* VIP Card & Pricing Card */}
@@ -654,6 +877,55 @@ export default function AdminCustomerPanel({
             >
               {savingAiSettings ? 'در حال ذخیره...' : 'ذخیره تنظیمات هوش مصنوعی و توکن'}
             </button>
+          </div>
+
+          {/* Dynamic TokenPlan Pricing Editor */}
+          <div className="bg-gray-950 border border-emerald-500/30 rounded-2xl p-3.5 sm:p-4 space-y-3">
+            <h3 className="text-xs font-extrabold text-emerald-300">🪙 مدیریت تعرفه بسته‌های توکن AI (TokenPlan)</h3>
+            {tokenPlans.length === 0 ? (
+              <div className="text-[11px] text-gray-500">در حال بارگذاری بسته‌های توکن...</div>
+            ) : (
+              <div className="space-y-2.5">
+                {tokenPlans.map((plan, idx) => (
+                  <div key={plan.id} className="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-gray-900/70 p-2.5 rounded-xl border border-gray-800 items-center">
+                    <input
+                      type="text"
+                      value={plan.label}
+                      onChange={(e) =>
+                        setTokenPlans((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, label: e.target.value } : row))
+                        )
+                      }
+                      className="bg-gray-950 border border-gray-700 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-emerald-500"
+                    />
+                    <div className="text-[11px] font-mono text-gray-300 px-2">
+                      {plan.tokens} توکن
+                    </div>
+                    <input
+                      dir="ltr"
+                      type="number"
+                      min="1000"
+                      value={plan.price}
+                      onChange={(e) =>
+                        setTokenPlans((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, price: e.target.value } : row))
+                        )
+                      }
+                      placeholder="قیمت (تومان)"
+                      className="bg-gray-950 border border-gray-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-emerald-300 outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  disabled={savingTokenPlans}
+                  onClick={handleSaveTokenPlans}
+                  className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-bold text-xs transition-colors"
+                >
+                  {savingTokenPlans ? 'در حال ذخیره...' : 'ذخیره قیمت بسته‌های توکن'}
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Channel Post Jinja2 Template */}

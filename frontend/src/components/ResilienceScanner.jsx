@@ -83,8 +83,8 @@ export default function ResilienceScanner({ onSelectCoin, onBack, onAiBalanceCha
       setAiResult(res);
       onAiBalanceChange?.(res.aiFreeUsesToday, res.aiTokens, res.aiDailyFreeLimit);
     } catch (err) {
-      if (err?.status === 402) {
-        onAiBalanceChange?.(undefined, 0, undefined);
+      if (err?.status === 402 || err?.status === 403) {
+        onAiBalanceChange?.(3, 0, 3);
       }
       setAiError({ status: err?.status, message: err?.message || t('resilience.aiAdvisorError') });
     } finally {
@@ -388,7 +388,7 @@ export default function ResilienceScanner({ onSelectCoin, onBack, onAiBalanceCha
               {aiError.message}
             </div>
             <div className="flex items-center justify-center gap-2">
-              {aiError.status === 402 && onOpenVipModal ? (
+              {(aiError.status === 402 || aiError.status === 403) && onOpenVipModal ? (
                 <button
                   type="button"
                   onClick={() => {

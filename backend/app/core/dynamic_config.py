@@ -1,7 +1,7 @@
 from typing import Any, Dict, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
-from app.models.system import SystemSetting, AdminAuditLog
+from app.models.system import SystemSetting, AdminAuditLog, TokenPlan
 from app.core.logger import logger
 
 
@@ -12,11 +12,19 @@ class DynamicConfigManager:
 
     @classmethod
     async def load_all(cls, session: AsyncSession) -> None:
-        """Loads all dynamic settings from system_settings into RAM cache."""
+        """Loads all dynamic settings from system_settings and token_plans into RAM cache."""
         result = await session.execute(select(SystemSetting))
         rows = result.scalars().all()
         for row in rows:
             cls._cache[row.key] = row.value_json
+        plans_res = await session.execute(select(TokenPlan))
+        plans = plans_res.scalars().all()
+        if plans:
+            cls._cache["ai_token_packs"] = {
+                p.id: {"id": p.id, "tokens": p.tokens, "price": p.price, "label": p.label, "isActive": bool(p.is_active)}
+                for p in plans
+                if p.is_active
+            }
         logger.info(f"Loaded {len(cls._cache)} dynamic configuration keys into memory.")
 
     @classmethod

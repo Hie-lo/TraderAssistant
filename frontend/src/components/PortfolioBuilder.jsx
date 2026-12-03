@@ -93,6 +93,8 @@ export default function PortfolioBuilder({
   onAddCoin,
   symbols = [],
   marketPrices = {},
+  isVip = false,
+  onRequireVipPaywall,
   onPortfolioSaved,
 }) {
   const {
@@ -444,6 +446,27 @@ export default function PortfolioBuilder({
             type="button"
             onClick={() => {
               setFeedback(null);
+              if (!isVip) {
+                try {
+                  window.localStorage.setItem(
+                    'pendingPortfolio',
+                    JSON.stringify({
+                      editingPortfolioId: editingPortfolioId ?? null,
+                      editingPortfolioName: editingPortfolioName || '',
+                      totalCapital,
+                      items,
+                    })
+                  );
+                } catch (e) {
+                  // Ignore storage quota errors
+                }
+                setFeedback({
+                  type: 'error',
+                  msg: 'برای ذخیره سبد سرمایه‌گذاری اشتراک VIP نیاز است. چیدمان شما موقتاً ذخیره شد و پس از فعال‌سازی VIP بازیابی می‌شود.',
+                });
+                onRequireVipPaywall?.();
+                return;
+              }
               if (isEditing && !portfolioName.trim()) {
                 setPortfolioName(editingPortfolioName || '');
               }

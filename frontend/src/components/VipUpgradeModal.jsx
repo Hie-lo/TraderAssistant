@@ -17,7 +17,7 @@ const formatDateShort = (isoStr) => {
   }
 };
 
-const DEFAULT_BUNDLED_TOKENS = { '1': 50, '3': 200, '6': 500 };
+const DEFAULT_BUNDLED_TOKENS = { '1': 30, '3': 30, '6': 30 };
 const DEFAULT_TOKEN_PACKS = {
   '50': { id: '50', tokens: 50, price: 120000, label: 'بسته ۵۰ توکن AI' },
   '100': { id: '100', tokens: 100, price: 210000, label: 'بسته ۱۰۰ توکن AI' },
@@ -209,11 +209,9 @@ export default function VipUpgradeModal({
             </span>
           </div>
           <div className="flex items-center gap-1.5">
-            {isVipOrAdmin && (
-              <span dir="rtl" className="text-[10px] font-medium bg-violet-950/70 text-violet-200 px-2 py-1 rounded-lg border border-violet-500/30">
-                {t('vip.aiTokensBadge', { count: aiTokens })}
-              </span>
-            )}
+            <span dir="rtl" className="text-[10px] font-medium bg-violet-950/70 text-violet-200 px-2 py-1 rounded-lg border border-violet-500/30">
+              {t('vip.aiTokensBadge', { count: aiTokens })}
+            </span>
             {userRole === 'VIP' && (
               <span className="text-[10px] font-mono bg-gray-900 px-2 py-1 rounded-lg border border-amber-500/20">
                 اعتبار تا: {formatDateShort(subscriptionEndDate)}
@@ -263,11 +261,6 @@ export default function VipUpgradeModal({
         ) : (
           <div className="space-y-2">
             <span className="text-xs font-bold text-gray-300 block">۱. انتخاب بسته توکن تحلیل هوشمند:</span>
-            {!isVipOrAdmin && (
-              <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200">
-                خرید بسته‌های اضافه توکن مخصوص کاربران VIP است. می‌توانید ابتدا از تب «اشتراک VIP» عضو شوید.
-              </div>
-            )}
             <div className="grid grid-cols-3 gap-2">
               {tokenPacksList.map((pack) => {
                 const packKey = String(pack.id || pack.tokens);
@@ -359,9 +352,9 @@ export default function VipUpgradeModal({
           <button
             type="button"
             onClick={handleSubmitPayment}
-            disabled={isSubmitting || !receiptFile || (checkoutMode === 'tokens' && !isVipOrAdmin)}
+            disabled={isSubmitting || !receiptFile}
             className={`w-full py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all ${
-              isSubmitting || !receiptFile || (checkoutMode === 'tokens' && !isVipOrAdmin)
+              isSubmitting || !receiptFile
                 ? 'bg-gray-800 text-gray-500 cursor-not-allowed'
                 : checkoutMode === 'tokens'
                 ? 'bg-violet-600 hover:bg-violet-500 text-white shadow-lg shadow-violet-500/25'

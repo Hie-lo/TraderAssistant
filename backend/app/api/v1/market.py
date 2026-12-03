@@ -273,9 +273,9 @@ async def get_superchart_klines(
     timeframe: str = Query("15m"),
     limit: int = Query(200, ge=1, le=500),
     before_timestamp: Optional[int] = Query(None, gt=0),
-    current_user: AuthenticatedUser = Depends(require_vip_role),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ):
-    """Strict VIP-only live & paginated OHLCV endpoint for Superchart with fail-safe 503 + admin alert."""
+    """Free live & paginated OHLCV endpoint for Superchart with fail-safe 503 + admin alert."""
     norm_symbol, tf = _normalize_symbol_and_tf(symbol, timeframe)
 
     try:
@@ -374,14 +374,10 @@ async def stream_superchart_klines(
 
     async with AsyncSessionLocal() as session:
         try:
-            effective_role = await resolve_authoritative_role(user, session)
+            await resolve_authoritative_role(user, session)
         except UserBannedError:
             await websocket.close(code=4403)
             return
-
-    if effective_role not in ("VIP", "ADMIN"):
-        await websocket.close(code=4403)
-        return
 
     stream_key = await connection_manager.connect(
         websocket,
