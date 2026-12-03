@@ -68,26 +68,38 @@ const AccordionHistoryItem = ({ item, knownSymbols = [], onOpenChart }) => {
     <div className="bg-gray-950 border border-gray-800 rounded-xl overflow-hidden transition-colors hover:border-gray-700/80">
       <button
         type="button"
-        dir="ltr"
+        dir="rtl"
         onClick={() => setIsOpen((prev) => !prev)}
         aria-expanded={isOpen}
-        className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-gray-900/70"
+        className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-right transition-colors hover:bg-gray-900/70"
       >
-        <span className="font-mono text-[11px] text-gray-400 shrink-0">
-          {item.createdAt}
-        </span>
-
-        <span className="flex items-center gap-2 min-w-0">
-          <span className="font-mono text-xs font-bold text-amber-300 truncate">
-            {headerSymbol} - {item.timeframe}
-          </span>
+        <div className="flex items-center gap-2 min-w-0 overflow-hidden" dir="rtl">
           <ChevronDown
             size={14}
             className={`text-gray-400 shrink-0 transition-transform duration-200 ${
               isOpen ? 'rotate-180 text-violet-300' : ''
             }`}
           />
-        </span>
+          <span
+            className={`text-xs font-bold text-amber-300 truncate ${
+              isAdvisorEntry ? 'font-sans' : 'font-mono'
+            }`}
+          >
+            {headerSymbol}
+          </span>
+          {item?.timeframe && (
+            <>
+              <span className="text-gray-500 shrink-0">-</span>
+              <bdi dir="ltr" className="font-mono text-xs font-bold text-amber-400 shrink-0">
+                {item.timeframe}
+              </bdi>
+            </>
+          )}
+        </div>
+
+        <bdi dir="ltr" className="font-mono text-[11px] text-gray-400 shrink-0">
+          {item.createdAt}
+        </bdi>
       </button>
 
       {isOpen && (
