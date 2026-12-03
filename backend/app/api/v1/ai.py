@@ -1,6 +1,6 @@
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +13,7 @@ from app.models.ai_history import AIAnalysisHistory
 from app.repositories.user_repo import UserRepository
 from app.schemas.common import CamelModel
 from app.services.ai_service import AIService
+from app.services.resilience_service import ResilienceService
 
 router = APIRouter(prefix="/ai", tags=["AI Chart Validator"])
 
@@ -69,6 +70,19 @@ class AnalyzeChartResponseSchema(CamelModel):
     ai_tokens: int
 
 
+class AnalyzeResilienceResponseSchema(CamelModel):
+    analysis: str
+    selected_symbols: List[str] = Field(default_factory=list)
+    candidates_count: int = 0
+    provider: str
+    model: str
+    is_fallback: bool
+    ai_free_uses_today: int
+    ai_daily_free_limit: int
+    ai_free_remaining_today: int
+    ai_tokens: int
+
+
 class AiBalanceResponseSchema(CamelModel):
     role: str
     ai_free_uses_today: int
@@ -112,6 +126,53 @@ async def _ensure_and_lock_user(db: AsyncSession, user: AuthenticatedUser):
         )
         db_user = await repo.get_by_id_for_update(user.id)
     return repo, db_user
+
+
+async def _charge_ai_quota(
+    db: AsyncSession,
+    repo: UserRepository,
+    db_user: Any,
+    effective_role: str,
+    daily_limit: int,
+) -> str:
+    """Charges either 1 free daily AI use (USER) or 1 AI token (VIP/ADMIN) and commits atomically."""
+    if effective_role == "USER":
+        if int(db_user.ai_free_uses_today or 0) >= daily_limit:
+            raise HTTPException(
+                status_code=403,
+                detail=f"سهمیه رایگان روزانه تحلیل هوشمند ({daily_limit} مورد در روز) به پایان رسیده است.",
+            )
+        db_user.ai_free_uses_today = int(db_user.ai_free_uses_today or 0) + 1
+        charge_mode = "free"
+    else:
+        if int(db_user.ai_tokens or 0) <= 0:
+            raise HTTPException(
+                status_code=402,
+                detail="توکن هوش مصنوعی شما کافی نیست. لطفاً بسته توکن تهیه کنید.",
+            )
+        db_user.ai_tokens = int(db_user.ai_tokens or 0) - 1
+        charge_mode = "token"
+
+    await db.commit()
+    return charge_mode
+
+
+async def _refund_ai_quota(
+    db: AsyncSession,
+    repo: UserRepository,
+    user_id: int,
+    charge_mode: str,
+) -> None:
+    try:
+        refund_user = await repo.get_by_id_for_update(user_id)
+        if refund_user is not None:
+            if charge_mode == "free":
+                refund_user.ai_free_uses_today = max(0, int(refund_user.ai_free_uses_today or 0) - 1)
+            else:
+                refund_user.ai_tokens = int(refund_user.ai_tokens or 0) + 1
+            await db.commit()
+    except Exception as refund_exc:
+        logger.error(f"Critical: failed to refund AI charge for user {user_id}: {refund_exc}")
 
 
 @router.get("/balance", response_model=AiBalanceResponseSchema)
@@ -230,25 +291,7 @@ async def analyze_superchart_with_ai(
                 ai_tokens=int(db_user.ai_tokens or 0),
             )
 
-    charge_mode = "free"
-    if effective_role == "USER":
-        if int(db_user.ai_free_uses_today or 0) >= daily_limit:
-            raise HTTPException(
-                status_code=403,
-                detail=f"سهمیه رایگان روزانه تحلیل هوشمند ({daily_limit} مورد در روز) به پایان رسیده است.",
-            )
-        db_user.ai_free_uses_today = int(db_user.ai_free_uses_today or 0) + 1
-        charge_mode = "free"
-    else:
-        if int(db_user.ai_tokens or 0) <= 0:
-            raise HTTPException(
-                status_code=402,
-                detail="توکن هوش مصنوعی شما کافی نیست. لطفاً بسته توکن تهیه کنید.",
-            )
-        db_user.ai_tokens = int(db_user.ai_tokens or 0) - 1
-        charge_mode = "token"
-
-    await db.commit()
+    charge_mode = await _charge_ai_quota(db, repo, db_user, effective_role, daily_limit)
 
     try:
         result = await AIService.analyze_chart(
@@ -262,16 +305,7 @@ async def analyze_superchart_with_ai(
             raise ValueError("Empty analysis payload")
     except Exception as e:
         logger.error(f"LLM API Call Failed: {str(e)}", exc_info=True)
-        try:
-            refund_user = await repo.get_by_id_for_update(current_user.id)
-            if refund_user is not None:
-                if charge_mode == "free":
-                    refund_user.ai_free_uses_today = max(0, int(refund_user.ai_free_uses_today or 0) - 1)
-                else:
-                    refund_user.ai_tokens = int(refund_user.ai_tokens or 0) + 1
-                await db.commit()
-        except Exception as refund_exc:
-            logger.error(f"Critical: failed to refund AI charge for user {current_user.id}: {refund_exc}")
+        await _refund_ai_quota(db, repo, current_user.id, charge_mode)
         raise
 
     db.add(
@@ -287,6 +321,63 @@ async def analyze_superchart_with_ai(
 
     used_today = int(db_user.ai_free_uses_today or 0)
     return AnalyzeChartResponseSchema(
+        **result,
+        ai_free_uses_today=used_today,
+        ai_daily_free_limit=daily_limit,
+        ai_free_remaining_today=max(0, daily_limit - used_today),
+        ai_tokens=int(db_user.ai_tokens or 0),
+    )
+
+
+@router.post("/analyze-resilience", response_model=AnalyzeResilienceResponseSchema)
+async def analyze_resilience_with_ai(
+    request: Request,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Feeds pre-computed 1w & 1m Top 15 RS candidates from app.state to LLM to extract Top 3 picks."""
+    daily_limit = _get_daily_free_limit()
+    effective_role = await resolve_authoritative_role(current_user, db)
+    repo, db_user = await _ensure_and_lock_user(db, current_user)
+
+    today = datetime.now(timezone.utc).date()
+    last_reset = _normalize_date(db_user.ai_last_reset_date)
+    if effective_role == "USER" and (last_reset is None or last_reset < today):
+        db_user.ai_free_uses_today = 0
+        db_user.ai_last_reset_date = today
+        await db.commit()
+
+    snapshot = getattr(request.app.state, "global_resilience_data", None)
+    if not snapshot or not snapshot.get("updatedAt"):
+        warmed = await ResilienceService.build_global_resilience_snapshot()
+        if warmed:
+            request.app.state.global_resilience_data = warmed
+            snapshot = warmed
+
+    charge_mode = await _charge_ai_quota(db, repo, db_user, effective_role, daily_limit)
+
+    try:
+        result = await AIService.analyze_resilience(snapshot)
+        if not result or not str(result.get("analysis") or "").strip():
+            raise ValueError("Empty AI resilience analysis payload")
+    except Exception as e:
+        logger.error(f"AI Resilience Advisor Failed: {str(e)}", exc_info=True)
+        await _refund_ai_quota(db, repo, current_user.id, charge_mode)
+        raise
+
+    db.add(
+        AIAnalysisHistory(
+            user_id=current_user.id,
+            symbol="BTC_RS",
+            timeframe="1w-1m",
+            user_shapes_json=[],
+            response_content=result["analysis"],
+        )
+    )
+    await db.commit()
+
+    used_today = int(db_user.ai_free_uses_today or 0)
+    return AnalyzeResilienceResponseSchema(
         **result,
         ai_free_uses_today=used_today,
         ai_daily_free_limit=daily_limit,

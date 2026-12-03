@@ -3013,6 +3013,15 @@ const App = () => {
         {activeTab === 'resilience' && (
           <ResilienceScanner
             onBack={() => setActiveTab('home')}
+            onAiBalanceChange={(usedToday, tokens, limitVal) => {
+              if (typeof usedToday === 'number') setAiFreeUsesToday(usedToday);
+              if (typeof tokens === 'number') setAiTokens(tokens);
+              if (typeof limitVal === 'number') setAiDailyFreeLimit(limitVal);
+            }}
+            onOpenVipModal={(mode = 'tokens') => {
+              setVipModalMode(mode);
+              setIsVipModalOpen(true);
+            }}
             onSelectCoin={(sym, tf) => {
               const matched = unifiedDirectorySymbols.find((p) => p.symbol === sym);
               if (matched) {

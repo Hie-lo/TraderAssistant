@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowRight, RefreshCw, TrendingUp, TrendingDown, Activity } from 'lucide-react';
+import { ArrowRight, RefreshCw, TrendingUp, TrendingDown, Activity, Sparkles } from 'lucide-react';
 import { api } from '../api/client';
+import CenteredModal from './CenteredModal';
+import SimpleMarkdown from './SimpleMarkdown';
 import { t } from '../locales';
 
 const MACRO_TIMEFRAMES = [
@@ -40,11 +42,16 @@ const VolumeBadge = ({ trend }) => {
   );
 };
 
-export default function ResilienceScanner({ onSelectCoin, onBack }) {
+export default function ResilienceScanner({ onSelectCoin, onBack, onAiBalanceChange, onOpenVipModal }) {
   const [timeframe, setTimeframe] = useState('1d');
   const [globalData, setGlobalData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+
+  const [isAiModalOpen, setIsAiModalOpen] = useState(false);
+  const [isAnalyzingAi, setIsAnalyzingAi] = useState(false);
+  const [aiResult, setAiResult] = useState(null);
+  const [aiError, setAiError] = useState(null);
 
   const loadAllTimeframes = useCallback(async () => {
     setLoading(true);
@@ -63,12 +70,31 @@ export default function ResilienceScanner({ onSelectCoin, onBack }) {
     loadAllTimeframes();
   }, [loadAllTimeframes]);
 
+  const handleRunAiAdvisor = async () => {
+    setIsAiModalOpen(true);
+    setIsAnalyzingAi(true);
+    setAiError(null);
+    try {
+      const res = await api.analyzeResilience();
+      setAiResult(res);
+      onAiBalanceChange?.(res.aiFreeUsesToday, res.aiTokens, res.aiDailyFreeLimit);
+    } catch (err) {
+      if (err?.status === 402) {
+        onAiBalanceChange?.(undefined, 0, undefined);
+      }
+      setAiError({ status: err?.status, message: err?.message || t('resilience.aiAdvisorError') });
+    } finally {
+      setIsAnalyzingAi(false);
+    }
+  };
+
   // All 4 macro periods are cached in client state simultaneously for 0ms instant tab switches
   const activeSnapshot = globalData?.timeframes?.[timeframe] || null;
   const btc = activeSnapshot?.btc || null;
   const items = Array.isArray(activeSnapshot?.items) ? activeSnapshot.items : [];
   const btcPositive = Number(btc?.changePct || 0) >= 0;
   const activeTfLabel = t(`resilience.tfLabels.${timeframe}`);
+  const selectedSymbols = Array.isArray(aiResult?.selectedSymbols) ? aiResult.selectedSymbols : [];
 
   return (
     <div dir="rtl" className="flex-1 min-h-0 flex flex-col overflow-hidden bg-gray-900">
@@ -108,6 +134,17 @@ export default function ResilienceScanner({ onSelectCoin, onBack }) {
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-5 space-y-3.5 pb-6">
+        {/* Prominent Glowing AI Investment Advisor CTA Button */}
+        <button
+          type="button"
+          onClick={handleRunAiAdvisor}
+          disabled={isAnalyzingAi}
+          className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500 hover:brightness-110 active:scale-[0.99] text-gray-950 font-extrabold text-xs sm:text-sm shadow-lg shadow-amber-500/25 ring-1 ring-amber-300/70 flex items-center justify-center gap-2 transition-all disabled:opacity-70"
+        >
+          <Sparkles size={16} className={isAnalyzingAi ? 'animate-spin' : ''} />
+          <span>{isAnalyzingAi ? t('resilience.aiAdvisorLoading') : t('resilience.aiAdvisorButton')}</span>
+        </button>
+
         {/* Macro Timeframe Toggle Pills (Instant Client-Side Switch, Zero Spinners) */}
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="inline-flex items-center gap-1 bg-gray-950 p-1 rounded-xl border border-gray-800 overflow-x-auto no-scrollbar max-w-full">
@@ -285,6 +322,94 @@ export default function ResilienceScanner({ onSelectCoin, onBack }) {
           </div>
         )}
       </div>
+
+      {/* AI Investment Advisor Result & Skeleton Modal */}
+      <CenteredModal
+        isOpen={isAiModalOpen}
+        onClose={() => setIsAiModalOpen(false)}
+        title={t('resilience.aiAdvisorTitle')}
+        subtitle={t('resilience.aiAdvisorSubtitle')}
+      >
+        {isAnalyzingAi ? (
+          <div className="py-6 space-y-4">
+            <div className="flex flex-col items-center text-center gap-2.5">
+              <div className="w-10 h-10 rounded-full border-4 border-amber-500/25 border-t-amber-400 animate-spin" />
+              <p className="text-xs sm:text-sm font-extrabold text-amber-300">
+                {t('resilience.aiAdvisorLoading')}
+              </p>
+              <p className="text-[11px] text-gray-400">
+                {t('resilience.aiAdvisorLoadingSub')}
+              </p>
+            </div>
+            <div className="space-y-2.5 animate-pulse pt-2">
+              <div className="grid grid-cols-3 gap-2">
+                <div className="h-9 rounded-xl bg-amber-500/10 border border-amber-500/20" />
+                <div className="h-9 rounded-xl bg-amber-500/10 border border-amber-500/20" />
+                <div className="h-9 rounded-xl bg-amber-500/10 border border-amber-500/20" />
+              </div>
+              <div className="h-4 w-3/4 rounded bg-gray-800" />
+              <div className="h-3 w-full rounded bg-gray-800/80" />
+              <div className="h-3 w-5/6 rounded bg-gray-800/80" />
+            </div>
+          </div>
+        ) : aiError ? (
+          <div className="py-4 text-center space-y-3">
+            <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 leading-relaxed">
+              {aiError.message}
+            </div>
+            <div className="flex items-center justify-center gap-2">
+              {aiError.status === 402 && onOpenVipModal ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsAiModalOpen(false);
+                    onOpenVipModal('tokens');
+                  }}
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-400 text-gray-950 font-extrabold text-xs"
+                >
+                  {t('superchart.buyAiTokens')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleRunAiAdvisor}
+                  className="px-4 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-300 font-bold text-xs"
+                >
+                  {t('resilience.retry')}
+                </button>
+              )}
+            </div>
+          </div>
+        ) : aiResult ? (
+          <div className="space-y-3.5 text-right">
+            {selectedSymbols.length > 0 && (
+              <div className="bg-amber-950/25 border border-amber-500/35 rounded-2xl p-3 space-y-2">
+                <span className="block text-[10px] font-bold text-amber-300/90">
+                  {t('resilience.aiAdvisorSelectedTitle')}
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  {selectedSymbols.map((sym, idx) => (
+                    <button
+                      key={sym}
+                      type="button"
+                      onClick={() => {
+                        setIsAiModalOpen(false);
+                        onSelectCoin?.(sym, '1d');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500/25 to-yellow-500/15 hover:brightness-110 border border-amber-400/60 text-amber-200 font-mono text-xs font-extrabold shadow-sm shadow-amber-500/15 transition-all"
+                    >
+                      <span className="text-amber-400">#{idx + 1}</span>
+                      <span>{sym}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <SimpleMarkdown content={aiResult.analysis} />
+          </div>
+        ) : null}
+      </CenteredModal>
     </div>
   );
 }

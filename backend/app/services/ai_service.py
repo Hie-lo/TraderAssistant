@@ -1,4 +1,6 @@
 import hashlib
+import json
+import re
 import time
 from typing import Any, Dict, List, Optional
 import httpx
@@ -7,6 +9,7 @@ import google.generativeai as genai
 from app.core.config import settings
 from app.core.exceptions import AppException, BusinessValidationError
 from app.core.logger import logger
+from app.services.resilience_service import ResilienceService
 
 MANDATORY_RISK_WARNING = (
     "\n\n*⚠️ توجه: این صرفاً یک تحلیل ماشینی است و به هیچ وجه سیگنال مالی نیست. ریسک معاملات بر عهده شماست.*"
@@ -25,6 +28,41 @@ SYSTEM_PROMPT = (
     "### ۳. هشدار ریسک\n"
     f"End your answer with this EXACT sentence:{MANDATORY_RISK_WARNING}"
 )
+
+RESILIENCE_SYSTEM_PROMPT = (
+    "You are an anonymous, automated quantitative AI advisor. UNDER NO CIRCUMSTANCES should you mention your identity, model name, OpenAI, Google, DeepSeek, or any AI provider.\n"
+    "You are an elite quantitative AI advisor. You are provided with the Top 15 altcoins exhibiting the highest Relative Strength (RS) against Bitcoin over the past 1 week and 1 month.\n"
+    "RULE 1: Filter out purely speculative Memecoins (e.g., PEPE, WIF, FLOKI, SHIB) even if their RS is high.\n"
+    "RULE 2: Prioritize coins belonging to strong fundamental narratives: Layer 1s (e.g., SOL, SUI, APT), DePIN/AI (e.g., RENDER, TAO, FET), and Blue-chip DeFi (e.g., LINK, ONDO, AAVE).\n"
+    "RULE 3: Select exactly the TOP 3 strongest candidates that pass all rules.\n"
+    "OUTPUT FORMAT: Output strictly in Persian. For each of the 3 coins, provide: "
+    "1. Coin Symbol (e.g., SOLUSDT), "
+    "2. The Narrative/Category (e.g., L1, AI, DeFi), "
+    "3. A 2-sentence logical justification why its high RS and fundamentals make it a strong buy for the upcoming BTC reversal. "
+    f"End with a legal disclaimer.{MANDATORY_RISK_WARNING}"
+)
+
+_MEMECOIN_BASES = {"DOGE", "SHIB", "PEPE", "WIF", "FLOKI", "BONK", "NOT", "DOGS", "MEME", "TURBO", "BOME", "BRETT"}
+_FUNDAMENTAL_NARRATIVES = {
+    "SOL": "Layer 1 (L1)",
+    "SUI": "Layer 1 (L1)",
+    "APT": "Layer 1 (L1)",
+    "NEAR": "AI / Layer 1",
+    "AVAX": "Layer 1 (L1)",
+    "TON": "Layer 1 (L1)",
+    "ETH": "Layer 1 (L1)",
+    "RENDER": "DePIN / AI",
+    "RNDR": "DePIN / AI",
+    "TAO": "DePIN / AI",
+    "FET": "AI",
+    "LINK": "Blue-chip DeFi / Oracle",
+    "ONDO": "Blue-chip DeFi / RWA",
+    "AAVE": "Blue-chip DeFi",
+    "UNI": "Blue-chip DeFi",
+    "INJ": "Layer 1 / DeFi",
+    "ARB": "Layer 2",
+    "OP": "Layer 2",
+}
 
 
 OPENAI_COMPATIBLE_ENDPOINTS = {
@@ -204,42 +242,26 @@ class AIService:
         }
 
     @classmethod
-    async def analyze_chart(
+    async def _call_llm(
         cls,
-        symbol: str,
-        timeframe: str,
-        candles: List[Dict[str, Any]],
-        shapes: List[Dict[str, Any]],
-        indicators: List[Dict[str, Any]],
-    ) -> Dict[str, Any]:
-        if not candles:
-            raise BusinessValidationError("داده‌های کندل برای تحلیل در دسترس نیست.")
-
-        if not shapes:
-            cached_hit = cls.get_cached_bare_analysis(symbol, timeframe)
-            if cached_hit:
-                return cached_hit
-
+        system_prompt: str,
+        user_prompt: str,
+        max_tokens: int = 700,
+    ) -> tuple[str, str, str]:
+        """Executes a configured LLM request (Gemini/OpenAI/OpenRouter) with segregated error handling."""
         api_key = settings.LLM_API_KEY.strip()
-        if not api_key:
-            result = cls._build_offline_fallback(symbol, timeframe, candles, shapes, indicators)
-            if not shapes:
-                cls.set_cached_bare_analysis(symbol, timeframe, result)
-            return result
-
         provider, model = cls._resolve_provider_and_model()
-        user_prompt = cls._summarize_market_context(symbol, timeframe, candles, shapes, indicators)
 
         try:
             if provider == "gemini":
                 genai.configure(api_key=api_key, transport="rest")
                 gemini_model = genai.GenerativeModel(
                     model_name=model,
-                    system_instruction=SYSTEM_PROMPT,
+                    system_instruction=system_prompt,
                 )
                 response = await gemini_model.generate_content_async(
                     user_prompt,
-                    generation_config={"temperature": 0.3, "max_output_tokens": 700},
+                    generation_config={"temperature": 0.3, "max_output_tokens": max_tokens},
                     request_options={"timeout": 20.0},
                 )
                 text = (getattr(response, "text", None) or "").strip()
@@ -257,9 +279,9 @@ class AIService:
                         json={
                             "model": model,
                             "temperature": 0.3,
-                            "max_tokens": 1400,
+                            "max_tokens": max(1400, max_tokens),
                             "messages": [
-                                {"role": "system", "content": SYSTEM_PROMPT},
+                                {"role": "system", "content": system_prompt},
                                 {"role": "user", "content": user_prompt},
                             ],
                         },
@@ -284,17 +306,7 @@ class AIService:
 
             if not text:
                 raise ValueError("Empty response from LLM provider")
-
-            result = {
-                "analysis": cls._ensure_risk_warning(text),
-                "provider": provider,
-                "model": model,
-                "is_fallback": False,
-                "cached": False,
-            }
-            if not shapes:
-                cls.set_cached_bare_analysis(symbol, timeframe, result)
-            return result
+            return text, provider, model
         except httpx.HTTPStatusError as e:
             status_code = e.response.status_code
             err_body = (e.response.text or str(e)).lower()
@@ -312,6 +324,8 @@ class AIService:
                 "سرویس هوش مصنوعی موقتاً در دسترس نیست یا با خطای ارائه‌دهنده مواجه شد.",
                 status_code=503,
             )
+        except AppException:
+            raise
         except Exception as e:
             err_lower = str(e).lower()
             exc_name = type(e).__name__.lower()
@@ -331,3 +345,173 @@ class AIService:
                 "سرویس هوش مصنوعی موقتاً در دسترس نیست یا با وقفه زمانی مواجه شد. لطفاً لحظاتی دیگر تلاش کنید.",
                 status_code=503,
             )
+
+    @classmethod
+    async def analyze_chart(
+        cls,
+        symbol: str,
+        timeframe: str,
+        candles: List[Dict[str, Any]],
+        shapes: List[Dict[str, Any]],
+        indicators: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        if not candles:
+            raise BusinessValidationError("داده‌های کندل برای تحلیل در دسترس نیست.")
+
+        if not shapes:
+            cached_hit = cls.get_cached_bare_analysis(symbol, timeframe)
+            if cached_hit:
+                return cached_hit
+
+        if not settings.LLM_API_KEY.strip():
+            result = cls._build_offline_fallback(symbol, timeframe, candles, shapes, indicators)
+            if not shapes:
+                cls.set_cached_bare_analysis(symbol, timeframe, result)
+            return result
+
+        user_prompt = cls._summarize_market_context(symbol, timeframe, candles, shapes, indicators)
+        text, provider, model = await cls._call_llm(SYSTEM_PROMPT, user_prompt, max_tokens=700)
+        result = {
+            "analysis": cls._ensure_risk_warning(text),
+            "provider": provider,
+            "model": model,
+            "is_fallback": False,
+            "cached": False,
+        }
+        if not shapes:
+            cls.set_cached_bare_analysis(symbol, timeframe, result)
+        return result
+
+    @staticmethod
+    def _extract_top_15_resilience_candidates(snapshot: Optional[Dict[str, Any]]) -> tuple[Dict[str, Any], List[Dict[str, Any]]]:
+        timeframes = (snapshot or {}).get("timeframes") or {}
+        tf_1w = timeframes.get("1w") or {}
+        tf_1m = timeframes.get("1m") or {}
+        items_1w = {it["symbol"]: it for it in (tf_1w.get("items") or []) if it.get("symbol")}
+        items_1m = {it["symbol"]: it for it in (tf_1m.get("items") or []) if it.get("symbol")}
+
+        all_symbols = set(items_1w.keys()) | set(items_1m.keys())
+        merged: List[Dict[str, Any]] = []
+        for sym in all_symbols:
+            if ResilienceService.is_excluded_stablecoin(sym):
+                continue
+            row_1w = items_1w.get(sym) or {}
+            row_1m = items_1m.get(sym) or {}
+            rs_1w = float(row_1w.get("resilienceScore", 0.0))
+            rs_1m = float(row_1m.get("resilienceScore", 0.0))
+            vol_1w_ok = row_1w.get("volumeTrend") == "GROWING" or float(row_1w.get("volumeRatio", 0.0)) >= 1.0
+            vol_1m_ok = row_1m.get("volumeTrend") == "GROWING" or float(row_1m.get("volumeRatio", 0.0)) >= 1.0
+            is_pos_vol = bool(vol_1w_ok or vol_1m_ok)
+
+            base = row_1w.get("base") or row_1m.get("base") or ResilienceService.extract_base_asset(sym)
+            merged.append({
+                "symbol": sym,
+                "base": base,
+                "name": row_1w.get("name") or row_1m.get("name") or base,
+                "price": row_1w.get("priceStr") or row_1m.get("priceStr") or "0",
+                "rs_1w": round(rs_1w, 2),
+                "change_1w": round(float(row_1w.get("changePct", 0.0)), 2),
+                "volume_trend_1w": row_1w.get("volumeTrend") or "NEUTRAL",
+                "rs_1m": round(rs_1m, 2),
+                "change_1m": round(float(row_1m.get("changePct", 0.0)), 2),
+                "volume_trend_1m": row_1m.get("volumeTrend") or "NEUTRAL",
+                "positive_volume": is_pos_vol,
+                "_rank_score": rs_1w + rs_1m,
+            })
+
+        positive_vol = sorted((c for c in merged if c["positive_volume"]), key=lambda x: x["_rank_score"], reverse=True)
+        others = sorted((c for c in merged if not c["positive_volume"]), key=lambda x: x["_rank_score"], reverse=True)
+        top_15 = (positive_vol + others)[:15]
+        for row in top_15:
+            row.pop("_rank_score", None)
+
+        btc_ctx = {
+            "btc_1w_change_pct": (tf_1w.get("btc") or {}).get("changePct", 0.0),
+            "btc_1m_change_pct": (tf_1m.get("btc") or {}).get("changePct", 0.0),
+        }
+        return btc_ctx, top_15
+
+    @staticmethod
+    def _extract_selected_symbols(text: str, candidates: List[Dict[str, Any]]) -> List[str]:
+        """Extracts up to 3 candidate symbols referenced in LLM output in order of appearance."""
+        found: List[tuple[int, str]] = []
+        upper_text = (text or "").upper()
+        for c in candidates:
+            sym = str(c["symbol"]).upper()
+            base = str(c["base"]).upper()
+            match = re.search(rf"\b(?:{re.escape(sym)}|{re.escape(base)})\b", upper_text)
+            if match:
+                found.append((match.start(), sym))
+        found.sort(key=lambda pair: pair[0])
+        ordered: List[str] = []
+        for _, sym in found:
+            if sym not in ordered:
+                ordered.append(sym)
+            if len(ordered) >= 3:
+                break
+        return ordered
+
+    @classmethod
+    def _build_resilience_offline_fallback(
+        cls,
+        btc_ctx: Dict[str, Any],
+        candidates: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        non_memes = [c for c in candidates if c["base"] not in _MEMECOIN_BASES]
+        prioritized = sorted(
+            non_memes,
+            key=lambda c: (1 if c["base"] in _FUNDAMENTAL_NARRATIVES else 0, c["rs_1w"] + c["rs_1m"]),
+            reverse=True,
+        )[:3]
+        lines = [
+            "### برترین فرصت‌های سرمایه‌گذاری (تحلیل هوشمند ساختار و RS)",
+            f"بررسی داده‌های ۱ هفته (BTC: `{btc_ctx['btc_1w_change_pct']:+.2f}%`) و ۱ ماه (BTC: `{btc_ctx['btc_1m_change_pct']:+.2f}%`) پس از حذف استیبل‌کوین‌ها و میم‌کوین‌ها:",
+            "",
+        ]
+        for idx, coin in enumerate(prioritized, 1):
+            narrative = _FUNDAMENTAL_NARRATIVES.get(coin["base"], "Altcoin / Infrastructure")
+            lines.append(
+                f"**{idx}. {coin['symbol']}** — دسته‌بندی: `{narrative}`\n"
+                f"این رمزارز با امتیاز مقاومت نسبی `{coin['rs_1w']:+.2f}%` در مقیاس هفتگی و `{coin['rs_1m']:+.2f}%` در مقیاس ماهانه نسبت به بیت‌کوین، تقاضای مستمر خریداران را نشان می‌دهد. "
+                f"ترکیب قدرت نسبی مثبت و پشتوانه فاندامنتال در روایت {narrative} باعث می‌شود در چرخش صعودی بعدی بازار شانس رشد پایدارتری داشته باشد."
+            )
+            lines.append("")
+        lines.append("*حالت تحلیل آفلاین فعال است (کلید `LLM_API_KEY` روی سرور تنظیم نشده).*")
+        return {
+            "analysis": cls._ensure_risk_warning("\n".join(lines)),
+            "selected_symbols": [c["symbol"] for c in prioritized],
+            "candidates_count": len(candidates),
+            "provider": "heuristic-fallback",
+            "model": "quant-rules-v1",
+            "is_fallback": True,
+        }
+
+    @classmethod
+    async def analyze_resilience(cls, snapshot: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        btc_ctx, top_15 = cls._extract_top_15_resilience_candidates(snapshot)
+        if not top_15:
+            raise BusinessValidationError(
+                "داده‌های اسکنر مقاومت نسبی برای تحلیل آماده نیست. لطفاً چند لحظه دیگر مجدداً تلاش کنید."
+            )
+
+        if not settings.LLM_API_KEY.strip():
+            return cls._build_resilience_offline_fallback(btc_ctx, top_15)
+
+        user_payload = json.dumps(
+            {"btc_benchmark": btc_ctx, "top_15_candidates": top_15},
+            ensure_ascii=False,
+        )
+        user_prompt = (
+            "Analyze the following pre-calculated 1-week and 1-month Relative Strength JSON dataset and select the TOP 3 investment candidates:\n"
+            f"{user_payload}"
+        )
+        text, provider, model = await cls._call_llm(RESILIENCE_SYSTEM_PROMPT, user_prompt, max_tokens=950)
+        selected_symbols = cls._extract_selected_symbols(text, top_15)
+        return {
+            "analysis": cls._ensure_risk_warning(text),
+            "selected_symbols": selected_symbols,
+            "candidates_count": len(top_15),
+            "provider": provider,
+            "model": model,
+            "is_fallback": False,
+        }

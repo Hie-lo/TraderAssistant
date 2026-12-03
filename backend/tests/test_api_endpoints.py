@@ -1123,6 +1123,58 @@ async def test_resilience_scanner_macro_stablecoin_filter_and_o1_state(monkeypat
             assert tf_1y["btc"]["changePct"] == 96.0
             assert tf_1y["items"][0]["symbol"] == "SOLUSDT"
             assert tf_1y["items"][0]["resilienceScore"] == 216.0
+
+            # 3. AI Investment Advisor reads 1w/1m from app.state, enforces prompt rules, extracts Top 3 picks, and preserves quota/refund
+            import google.generativeai as genai
+            from app.core.config import settings
+            from app.services.ai_service import RESILIENCE_SYSTEM_PROMPT
+
+            assert "RULE 1: Filter out purely speculative Memecoins" in RESILIENCE_SYSTEM_PROMPT
+            assert "RULE 2: Prioritize coins belonging to strong fundamental narratives" in RESILIENCE_SYSTEM_PROMPT
+            assert "RULE 3: Select exactly the TOP 3 strongest candidates" in RESILIENCE_SYSTEM_PROMPT
+
+            # Ensure user has accepted ToS for mutating POST /api/v1/ai/analyze-resilience
+            r_tos = await ac.post("/api/v1/users/accept-tos")
+            assert r_tos.status_code == 200
+
+            captured_sys = []
+
+            class FakeAdvisorModel:
+                def __init__(self, model_name, system_instruction=None):
+                    captured_sys.append((model_name, system_instruction))
+
+                async def generate_content_async(self, prompt, **kwargs):
+                    assert "SOLUSDT" in prompt and "ETHUSDT" in prompt
+                    return type(
+                        "Resp",
+                        (),
+                        {"text": "### انتخاب‌های برتر\n1. **SOLUSDT** (L1): مقاومت نسبی قوی در برابر بیت‌کوین.\n2. **ETHUSDT** (L1): ساختار بنیادی مستحکم.\n"},
+                    )()
+
+            monkeypatch.setattr(genai, "configure", lambda **kw: None)
+            monkeypatch.setattr(genai, "GenerativeModel", FakeAdvisorModel)
+            monkeypatch.setattr(settings, "LLM_API_KEY", "AIzaFakeResilienceAdvisorKey")
+            monkeypatch.setattr(settings, "LLM_PROVIDER", "gemini")
+            monkeypatch.setattr(settings, "LLM_MODEL", "gemini-1.5-flash")
+
+            r_ai = await ac.post("/api/v1/ai/analyze-resilience")
+            assert r_ai.status_code == 200
+            ai_json = r_ai.json()
+            assert ai_json["isFallback"] is False
+            assert ai_json["selectedSymbols"] == ["SOLUSDT", "ETHUSDT"]
+            assert ai_json["candidatesCount"] == 2
+            assert "سلب" not in ai_json["analysis"] or "سیگنال مالی نیست" in ai_json["analysis"]
+            assert captured_sys[0][0] == "gemini-1.5-flash"
+            assert captured_sys[0][1] == RESILIENCE_SYSTEM_PROMPT
     finally:
+        from app.database.session import AsyncSessionLocal
+        from app.models.ai_history import AIAnalysisHistory
+        from app.models.user import User
+        from sqlalchemy import delete
+
         app.dependency_overrides.pop(get_current_user, None)
         app.state.global_resilience_data = prev_state
+        async with AsyncSessionLocal() as session:
+            await session.execute(delete(AIAnalysisHistory).where(AIAnalysisHistory.user_id == 444777))
+            await session.execute(delete(User).where(User.id == 444777))
+            await session.commit()

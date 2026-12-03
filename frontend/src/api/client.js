@@ -387,6 +387,11 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  analyzeResilience: () =>
+    request("/api/v1/ai/analyze-resilience", {
+      method: "POST",
+    }),
+
   getMarketStreamUrl: (symbol, timeframe = "15m") => {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const params = new URLSearchParams({
