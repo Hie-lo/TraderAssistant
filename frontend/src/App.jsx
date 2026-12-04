@@ -521,7 +521,7 @@ const App = () => {
       });
       setSelectedPortfolioDetail(null);
       setCalcSubTab('portfolio');
-      setActiveTab('calculator');
+      setActiveTab('calc');
     } catch (err) {
       setJournalErrorToast(err?.message || t('errors.serverError', { status: err?.status || 500 }));
     } finally {
