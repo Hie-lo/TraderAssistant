@@ -44,6 +44,34 @@ body {
   scrollbar-width: none;
 }
 
+.timeframe-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: #475569 transparent;
+}
+
+.timeframe-scrollbar::-webkit-scrollbar {
+  width: 5px;
+}
+
+.timeframe-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.timeframe-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.55);
+  border-radius: 9999px;
+}
+
+@media (pointer: coarse) {
+  .timeframe-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+  .timeframe-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 .fullscreen-landscape {
   position: fixed;
   top: 0;

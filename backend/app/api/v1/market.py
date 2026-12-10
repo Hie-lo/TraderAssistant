@@ -31,7 +31,7 @@ from app.services.resilience_service import ResilienceService
 
 router = APIRouter(prefix="/market", tags=["Market"])
 
-ALLOWED_TIMEFRAMES = {"1m", "5m", "15m", "30m", "1h", "4h", "1d"}
+ALLOWED_TIMEFRAMES = {"1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "12h", "1d", "1w", "1M"}
 MAX_WS_PER_USER = 5
 WS_AUTH_TIMEOUT_SEC = 5.0
 WS_MAX_MESSAGE_BYTES = 2048
@@ -241,7 +241,8 @@ def _normalize_symbol_and_tf(symbol: str, timeframe: str) -> tuple[str, str]:
     if not norm_symbol.isalnum():
         raise BusinessValidationError("نماد معاملاتی نامعتبر است.")
 
-    tf = (timeframe or "15m").strip().lower()
+    raw_tf = (timeframe or "15m").strip()
+    tf = "1M" if raw_tf == "1M" else raw_tf.lower()
     if tf not in ALLOWED_TIMEFRAMES:
         raise BusinessValidationError("تایم‌فریم نامعتبر است.")
     return norm_symbol, tf

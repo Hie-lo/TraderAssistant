@@ -11,23 +11,40 @@ from app.core.logger import logger
 
 _BYBIT_INTERVALS = {
     "1m": "1",
+    "3m": "3",
     "5m": "5",
     "15m": "15",
     "30m": "30",
     "1h": "60",
+    "2h": "120",
     "4h": "240",
+    "6h": "360",
+    "12h": "720",
     "1d": "D",
+    "1w": "W",
+    "1M": "M",
 }
 
 _KUCOIN_INTERVALS = {
     "1m": "1min",
+    "3m": "3min",
     "5m": "5min",
     "15m": "15min",
     "30m": "30min",
     "1h": "1hour",
+    "2h": "2hour",
     "4h": "4hour",
+    "6h": "6hour",
+    "12h": "12hour",
     "1d": "1day",
+    "1w": "1week",
+    "1M": "1month",
 }
+
+
+def _normalize_tf(timeframe: Optional[str]) -> str:
+    raw = (timeframe or "15m").strip()
+    return "1M" if raw == "1M" else raw.lower()
 
 
 class MarketService:
@@ -73,7 +90,7 @@ class MarketService:
         if not norm_symbol.endswith("USDT"):
             norm_symbol += "USDT"
         pair_key = f"{norm_symbol[:-4]}/{norm_symbol[-4:]}"
-        tf_ccxt = (timeframe or "15m").lower()
+        tf_ccxt = _normalize_tf(timeframe)
         ccxt_params = {"endTime": int(end_time)} if end_time is not None else {}
 
         raw_candles = None
@@ -192,7 +209,7 @@ class MarketService:
         norm_symbol = symbol.replace(" / ", "").replace("/", "").upper()
         if not norm_symbol.endswith("USDT"):
             norm_symbol += "USDT"
-        tf = (timeframe or "15m").strip().lower()
+        tf = _normalize_tf(timeframe)
         last_log_ts = 0.0
 
         async def _dispatch_tick(source: str, tick: Dict[str, Any]) -> None:
@@ -376,7 +393,7 @@ class MarketService:
         center_price: Optional[float] = None
     ) -> pd.DataFrame:
         """Fetches OHLCV candles from Binance and returns a formatted pandas DataFrame."""
-        tf_ccxt = (timeframe or "15m").lower()
+        tf_ccxt = _normalize_tf(timeframe)
         try:
             raw_candles = await cls._fetch_raw_exchange_klines(symbol=symbol, timeframe=tf_ccxt, limit=limit)
         except Exception as e:

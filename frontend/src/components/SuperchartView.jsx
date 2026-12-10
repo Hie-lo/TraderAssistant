@@ -21,6 +21,7 @@ import {
   FlaskConical,
   Zap,
   Activity,
+  Clock,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { chartStreamManager, normalizeCandlePayload } from '../services/ChartStreamManager';
@@ -33,12 +34,18 @@ import { t } from '../locales';
 
 const TIMEFRAMES = [
   { id: '1m', label: '1m', period: { span: 1, type: 'minute' } },
+  { id: '3m', label: '3m', period: { span: 3, type: 'minute' } },
   { id: '5m', label: '5m', period: { span: 5, type: 'minute' } },
   { id: '15m', label: '15m', period: { span: 15, type: 'minute' } },
   { id: '30m', label: '30m', period: { span: 30, type: 'minute' } },
   { id: '1h', label: '1H', period: { span: 1, type: 'hour' } },
+  { id: '2h', label: '2H', period: { span: 2, type: 'hour' } },
   { id: '4h', label: '4H', period: { span: 4, type: 'hour' } },
+  { id: '6h', label: '6H', period: { span: 6, type: 'hour' } },
+  { id: '12h', label: '12H', period: { span: 12, type: 'hour' } },
   { id: '1d', label: '1D', period: { span: 1, type: 'day' } },
+  { id: '1w', label: '1W', period: { span: 1, type: 'week' } },
+  { id: '1M', label: '1M', period: { span: 1, type: 'month' } },
 ];
 
 const DRAWING_TOOLS = [
@@ -281,6 +288,22 @@ const INDICATORS_STORAGE_KEY = 'superchart_indicators_v1';
 const LEGEND_STORAGE_KEY = 'superchart_legend_visible_v1';
 const SYMBOL_STORAGE_KEY = 'superchart_active_symbol_v1';
 const TIMEFRAME_STORAGE_KEY = 'superchart_active_timeframe_v1';
+const CHART_VIEW_STATE_KEY = 'chart_view_state';
+const DEFAULT_BAR_SPACE = 6;
+
+const readChartViewState = (sym) => {
+  const saved = safeReadJson(CHART_VIEW_STATE_KEY, null);
+  if (!saved || typeof saved !== 'object') {
+    return { barSpace: DEFAULT_BAR_SPACE, offsetRightDistance: null };
+  }
+  const entry = (sym && saved.bySymbol?.[sym]) || saved;
+  const rawBar = typeof entry?.barSpace === 'number' ? entry.barSpace : entry?.barSpace?.bar;
+  const barSpace = Number.isFinite(rawBar) && rawBar > 1 ? rawBar : DEFAULT_BAR_SPACE;
+  const offsetRightDistance = Number.isFinite(entry?.offsetRightDistance)
+    ? entry.offsetRightDistance
+    : null;
+  return { barSpace, offsetRightDistance };
+};
 
 const safeReadStorage = (key, fallback = '') => {
   try {
@@ -422,10 +445,10 @@ export const buildSuperchartStyles = (showLegend, isLandscape) => ({
         tickText: { color: '#cbd5e1', size: 11, marginStart: 6, marginEnd: 8 },
       }
     : {
-        size: 48,
+        size: 70,
         axisLine: { color: '#334155', size: 1 },
-        tickLine: { color: '#334155', length: 2 },
-        tickText: { color: '#94a3b8', size: 9, marginStart: 2, marginEnd: 3 },
+        tickLine: { color: '#334155', length: 3 },
+        tickText: { color: '#cbd5e1', size: 10, marginStart: 6, marginEnd: 8 },
       },
   separator: {
     size: 2,
@@ -547,6 +570,10 @@ const SuperchartView = ({
   const [loadingRecentAi, setLoadingRecentAi] = useState(false);
   const [isToolsMenuOpen, setIsToolsMenuOpen] = useState(false);
   const toolsMenuRef = useRef(null);
+  const [isTimeframeMenuOpen, setIsTimeframeMenuOpen] = useState(false);
+  const timeframeMenuRef = useRef(null);
+  const viewSaveTimerRef = useRef(null);
+  const isRestoringViewRef = useRef(false);
   const [isBacktestOpen, setIsBacktestOpen] = useState(false);
   const [btCapital, setBtCapital] = useState('1000');
   const [btLeverage, setBtLeverage] = useState(10);
@@ -587,25 +614,30 @@ const SuperchartView = ({
     }
   }, [backtestOpenNonce, onConsumeBacktestOpen]);
 
-  // Ensure Backtest panel / bottom sheet & tools menu strictly reset closed when navigating away (unmount)
+  // Ensure Backtest panel & dropdown menus strictly reset closed when navigating away (unmount)
   useEffect(() => {
     return () => {
       setIsBacktestOpen(false);
       setIsToolsMenuOpen(false);
+      setIsTimeframeMenuOpen(false);
     };
   }, []);
 
-  // Close Advanced Tools dropdown when clicking outside or pressing Escape
+  // Close Advanced Tools & Timeframe dropdowns when clicking outside or pressing Escape
   useEffect(() => {
-    if (!isToolsMenuOpen) return undefined;
+    if (!isToolsMenuOpen && !isTimeframeMenuOpen) return undefined;
     const handlePointerDown = (e) => {
-      if (toolsMenuRef.current && !toolsMenuRef.current.contains(e.target)) {
+      if (isToolsMenuOpen && toolsMenuRef.current && !toolsMenuRef.current.contains(e.target)) {
         setIsToolsMenuOpen(false);
+      }
+      if (isTimeframeMenuOpen && timeframeMenuRef.current && !timeframeMenuRef.current.contains(e.target)) {
+        setIsTimeframeMenuOpen(false);
       }
     };
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
         setIsToolsMenuOpen(false);
+        setIsTimeframeMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', handlePointerDown);
@@ -616,7 +648,7 @@ const SuperchartView = ({
       document.removeEventListener('touchstart', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isToolsMenuOpen]);
+  }, [isToolsMenuOpen, isTimeframeMenuOpen]);
 
   const symbolRef = useRef(symbol);
   symbolRef.current = symbol;
@@ -845,10 +877,47 @@ const SuperchartView = ({
     }
     chart.setPaneOptions({ dragEnabled: true, minHeight: 44 });
 
+    // Apply default zoomed-out barSpace (6) or saved view state immediately on init
+    const initialView = readChartViewState(symbolRef.current);
+    isRestoringViewRef.current = true;
+    try {
+      chart.setBarSpace?.(initialView.barSpace ?? DEFAULT_BAR_SPACE);
+    } finally {
+      isRestoringViewRef.current = false;
+    }
+
+    const persistViewStateNow = () => {
+      const activeChart = chartRef.current;
+      if (!activeChart || isRestoringViewRef.current) return;
+      const rawSpace = activeChart.getBarSpace?.();
+      const barSpace = typeof rawSpace === 'number' ? rawSpace : Number(rawSpace?.bar);
+      const offsetRightDistance = Number(activeChart.getOffsetRightDistance?.());
+      if (!Number.isFinite(barSpace) || barSpace <= 0) return;
+
+      const existing = safeReadJson(CHART_VIEW_STATE_KEY, {});
+      const bySymbol = existing && typeof existing.bySymbol === 'object' ? { ...existing.bySymbol } : {};
+      const snapshot = {
+        barSpace: Number(barSpace.toFixed(3)),
+        offsetRightDistance: Number.isFinite(offsetRightDistance) ? Number(offsetRightDistance.toFixed(2)) : 0,
+      };
+      bySymbol[symbolRef.current] = snapshot;
+      safeWriteJson(CHART_VIEW_STATE_KEY, {
+        ...snapshot,
+        bySymbol,
+      });
+    };
+
+    const schedulePersistViewState = () => {
+      if (isRestoringViewRef.current) return;
+      if (viewSaveTimerRef.current) window.clearTimeout(viewSaveTimerRef.current);
+      viewSaveTimerRef.current = window.setTimeout(persistViewStateNow, 250);
+    };
+
     const syncSelectedHandle = () => {
       if (selectedOverlayRef.current) {
         computeDragHandlePos(selectedOverlayRef.current);
       }
+      schedulePersistViewState();
     };
 
     const handlePaneLayoutSync = () => {
@@ -877,6 +946,11 @@ const SuperchartView = ({
     const sepInitRaf = window.requestAnimationFrame(syncSeparatorHandles);
 
     return () => {
+      if (viewSaveTimerRef.current) {
+        window.clearTimeout(viewSaveTimerRef.current);
+        viewSaveTimerRef.current = null;
+      }
+      persistViewStateNow();
       persistDrawingsForCurrentSymbol();
       setIsChartReady(false);
       window.cancelAnimationFrame(sepInitRaf);
@@ -1079,6 +1153,19 @@ const SuperchartView = ({
             chartStreamManager.setHasInitialData(true);
             restoreDrawingsForSymbol(symbol);
             syncSeparatorHandles();
+
+            const savedView = readChartViewState(symbol);
+            isRestoringViewRef.current = true;
+            window.requestAnimationFrame(() => {
+              try {
+                chartRef.current?.setBarSpace?.(savedView.barSpace ?? DEFAULT_BAR_SPACE);
+                if (savedView.offsetRightDistance !== null) {
+                  chartRef.current?.setOffsetRightDistance?.(savedView.offsetRightDistance);
+                }
+              } finally {
+                isRestoringViewRef.current = false;
+              }
+            });
           }
         } catch (err) {
           if (!isEffectActive || controller.signal.aborted || err?.name === 'AbortError') return;
@@ -1693,6 +1780,11 @@ const SuperchartView = ({
     [pairOptions, symbol]
   );
 
+  const activeTfObj = useMemo(
+    () => TIMEFRAMES.find((tf) => tf.id === timeframe) || TIMEFRAMES[3],
+    [timeframe]
+  );
+
   const renderBacktestPanelBody = () => {
     const isPositive = Number(btResult?.netProfit ?? 0) >= 0;
     const btError = btLocalError || btStoreError;
@@ -2011,48 +2103,93 @@ const SuperchartView = ({
     >
       {/* Modern Chart Header: Clean Non-Overflowing Rows + Animated Advanced Tools Dropdown */}
       <div className="shrink-0 bg-gray-950/90 backdrop-blur-xl border-b border-gray-800/80 relative z-40">
-        {/* Row 1: Coin Selector, Timeframes & Landscape */}
-        <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 border-b border-gray-800/60">
-          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-            <button
-              type="button"
-              onClick={() => setIsSymbolModalOpen(true)}
-              className="h-8 shrink-0 flex items-center gap-1.5 bg-gray-800/60 backdrop-blur-md hover:bg-gray-700/70 border border-gray-700/70 px-3 rounded-full text-[11px] font-bold text-white transition-all active:scale-95"
-            >
+        {/* Row 1: Single-Row Consolidated Top Bar [Coin Dropdown] [Timeframe Dropdown] [Fullscreen Button] */}
+        <div className="flex flex-row flex-nowrap items-center justify-between gap-1.5 sm:gap-2 px-2 py-1.5 w-full border-b border-gray-800/60">
+          {/* Coin Selector */}
+          <button
+            type="button"
+            onClick={() => setIsSymbolModalOpen(true)}
+            className="h-8 min-w-0 flex-1 max-w-[46%] sm:flex-initial sm:max-w-none flex items-center justify-between sm:justify-start gap-1.5 bg-gray-800/60 backdrop-blur-md hover:bg-gray-700/70 border border-gray-700/70 px-2 sm:px-3 rounded-full text-[10px] sm:text-[11px] font-bold text-white transition-all active:scale-95"
+          >
+            <span className="flex items-center gap-1.5 min-w-0">
               <span className={`w-4 h-4 rounded-full flex items-center justify-center text-[9px] font-bold shrink-0 ${activePairObj?.color || 'text-amber-400 bg-amber-500/10'}`}>
                 {activePairObj?.icon || '•'}
               </span>
-              <span className="font-mono text-amber-300">{activePairObj?.label || symbol}</span>
-              <ChevronDown size={14} className="text-gray-400 shrink-0" />
+              <span className="font-mono text-amber-300 truncate">{activePairObj?.label || symbol}</span>
+            </span>
+            <ChevronDown size={13} className="text-gray-400 shrink-0" />
+          </button>
+
+          {/* Animated Timeframe Selector Dropdown */}
+          <div ref={timeframeMenuRef} className="relative shrink-0">
+            {isTimeframeMenuOpen && (
+              <div
+                aria-hidden="true"
+                onClick={() => setIsTimeframeMenuOpen(false)}
+                className="fixed inset-0 z-40"
+              />
+            )}
+            <button
+              type="button"
+              aria-expanded={isTimeframeMenuOpen}
+              aria-haspopup="listbox"
+              onClick={() => setIsTimeframeMenuOpen((prev) => !prev)}
+              className={`relative z-50 h-8 shrink-0 flex items-center gap-1 px-2.5 sm:px-3 rounded-full border text-[10px] sm:text-[11px] font-mono font-extrabold backdrop-blur-md transition-all active:scale-95 ${
+                isTimeframeMenuOpen
+                  ? 'bg-amber-500/20 border-amber-400/70 text-amber-200 shadow-lg shadow-amber-500/15'
+                  : 'bg-gray-800/60 hover:bg-gray-700/70 border-gray-700/70 text-amber-300'
+              }`}
+            >
+              <Clock size={12} className="shrink-0 text-amber-400" />
+              <span>{activeTfObj.label}</span>
+              <ChevronDown
+                size={12}
+                className={`shrink-0 transition-transform duration-200 ${isTimeframeMenuOpen ? 'rotate-180' : ''}`}
+              />
             </button>
 
             <div
+              role="listbox"
               dir="ltr"
-              className="h-8 shrink-0 flex flex-wrap items-center gap-0.5 bg-gray-800/60 backdrop-blur-md px-1 rounded-full border border-gray-700/60"
+              className={`absolute left-1/2 -translate-x-1/2 top-full mt-2 w-28 max-h-56 overflow-y-auto timeframe-scrollbar z-50 rounded-2xl bg-gray-900/95 backdrop-blur-xl border border-gray-700/80 shadow-2xl p-1 space-y-0.5 transition-all duration-200 origin-top ${
+                isTimeframeMenuOpen
+                  ? 'scale-100 opacity-100 pointer-events-auto'
+                  : 'scale-95 opacity-0 pointer-events-none'
+              }`}
             >
-              {TIMEFRAMES.map((tf) => (
-                <button
-                  key={tf.id}
-                  type="button"
-                  onClick={() => setTimeframe(tf.id)}
-                  className={`h-6 px-2 rounded-full text-[10px] font-mono font-bold transition-all active:scale-95 ${
-                    timeframe === tf.id
-                      ? 'bg-amber-500 text-gray-950 shadow-sm shadow-amber-500/30'
-                      : 'text-gray-300 hover:text-white'
-                  }`}
-                >
-                  {tf.label}
-                </button>
-              ))}
+              {TIMEFRAMES.map((tf) => {
+                const isSelected = timeframe === tf.id;
+                return (
+                  <button
+                    key={tf.id}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    onClick={() => {
+                      setTimeframe(tf.id);
+                      setIsTimeframeMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-[11px] font-mono font-bold transition-colors ${
+                      isSelected
+                        ? 'bg-amber-500 text-gray-950 shadow-sm shadow-amber-500/25'
+                        : 'text-gray-200 hover:bg-gray-800/90'
+                    }`}
+                  >
+                    <span>{tf.label}</span>
+                    {isSelected && <span className="text-[10px]">✓</span>}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
+          {/* Fullscreen / Landscape Button */}
           <button
             type="button"
             onClick={handleToggleLandscape}
-            className="h-8 shrink-0 flex items-center gap-1.5 px-3 rounded-full bg-gradient-to-r from-amber-500 to-yellow-400 hover:brightness-110 text-gray-950 text-[11px] font-extrabold shadow-md shadow-amber-500/20 transition-all active:scale-95"
+            className="h-8 shrink-0 flex items-center gap-1 px-2.5 sm:px-3 rounded-full bg-gradient-to-r from-amber-500 to-yellow-400 hover:brightness-110 text-gray-950 text-[10px] sm:text-[11px] font-extrabold shadow-md shadow-amber-500/20 transition-all active:scale-95"
           >
-            {isLandscape ? <X size={14} className="shrink-0" /> : <Smartphone size={14} className="shrink-0" />}
+            {isLandscape ? <X size={13} className="shrink-0" /> : <Smartphone size={13} className="shrink-0" />}
             <span>{isLandscape ? t('superchart.exitLandscape') : t('superchart.landscape')}</span>
           </button>
         </div>
@@ -2344,7 +2481,7 @@ const SuperchartView = ({
               style={{
                 top: `${Math.max(0, sep.top - 12)}px`,
                 left: 0,
-                right: `${isLandscape ? 76 : 48}px`,
+                right: `${isLandscape || isDesktopLandscape ? 76 : 70}px`,
                 height: '24px',
                 touchAction: 'none',
               }}
