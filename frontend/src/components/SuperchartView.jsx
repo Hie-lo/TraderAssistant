@@ -19,6 +19,8 @@ import {
   History,
   Briefcase,
   FlaskConical,
+  Zap,
+  Activity,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { chartStreamManager, normalizeCandlePayload } from '../services/ChartStreamManager';
@@ -543,6 +545,8 @@ const SuperchartView = ({
   const [isRecentAiOpen, setIsRecentAiOpen] = useState(false);
   const [recentAiItems, setRecentAiItems] = useState([]);
   const [loadingRecentAi, setLoadingRecentAi] = useState(false);
+  const [isToolsMenuOpen, setIsToolsMenuOpen] = useState(false);
+  const toolsMenuRef = useRef(null);
   const [isBacktestOpen, setIsBacktestOpen] = useState(false);
   const [btCapital, setBtCapital] = useState('1000');
   const [btLeverage, setBtLeverage] = useState(10);
@@ -583,12 +587,36 @@ const SuperchartView = ({
     }
   }, [backtestOpenNonce, onConsumeBacktestOpen]);
 
-  // Ensure Backtest panel / bottom sheet strictly resets closed when navigating away (unmount)
+  // Ensure Backtest panel / bottom sheet & tools menu strictly reset closed when navigating away (unmount)
   useEffect(() => {
     return () => {
       setIsBacktestOpen(false);
+      setIsToolsMenuOpen(false);
     };
   }, []);
+
+  // Close Advanced Tools dropdown when clicking outside or pressing Escape
+  useEffect(() => {
+    if (!isToolsMenuOpen) return undefined;
+    const handlePointerDown = (e) => {
+      if (toolsMenuRef.current && !toolsMenuRef.current.contains(e.target)) {
+        setIsToolsMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setIsToolsMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown, { passive: true });
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isToolsMenuOpen]);
 
   const symbolRef = useRef(symbol);
   symbolRef.current = symbol;
@@ -1981,159 +2009,219 @@ const SuperchartView = ({
           : 'flex-1 min-h-0 flex flex-col bg-[#0b0f19] overflow-hidden'
       }
     >
-      {/* Modern VIP Glassmorphic Chart Header (Horizontally Scrollable, Zero Mobile Overflow) */}
-      <div className="shrink-0 bg-gray-950/90 backdrop-blur-xl border-b border-gray-800/80 divide-y divide-gray-800/60">
-        {/* Row 1: Symbol Selector, Timeframes, Portfolio Quick Add & RS Scanner */}
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar whitespace-nowrap px-2.5 py-1.5 w-full">
-          <button
-            type="button"
-            onClick={() => setIsSymbolModalOpen(true)}
-            className="h-8 shrink-0 flex items-center gap-1.5 bg-gray-800/60 backdrop-blur-md hover:bg-gray-700/70 border border-gray-700/70 px-3 rounded-full text-[11px] font-bold text-white transition-all active:scale-95"
-          >
-            <span className={`w-4 h-4 rounded-full flex items-center justify-center text-[9px] font-bold shrink-0 ${activePairObj?.color || 'text-amber-400 bg-amber-500/10'}`}>
-              {activePairObj?.icon || '•'}
-            </span>
-            <span className="font-mono text-amber-300">{activePairObj?.label || symbol}</span>
-            <ChevronDown size={14} className="text-gray-400 shrink-0" />
-          </button>
+      {/* Modern Chart Header: Clean Non-Overflowing Rows + Animated Advanced Tools Dropdown */}
+      <div className="shrink-0 bg-gray-950/90 backdrop-blur-xl border-b border-gray-800/80 relative z-40">
+        {/* Row 1: Coin Selector, Timeframes & Landscape */}
+        <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 border-b border-gray-800/60">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setIsSymbolModalOpen(true)}
+              className="h-8 shrink-0 flex items-center gap-1.5 bg-gray-800/60 backdrop-blur-md hover:bg-gray-700/70 border border-gray-700/70 px-3 rounded-full text-[11px] font-bold text-white transition-all active:scale-95"
+            >
+              <span className={`w-4 h-4 rounded-full flex items-center justify-center text-[9px] font-bold shrink-0 ${activePairObj?.color || 'text-amber-400 bg-amber-500/10'}`}>
+                {activePairObj?.icon || '•'}
+              </span>
+              <span className="font-mono text-amber-300">{activePairObj?.label || symbol}</span>
+              <ChevronDown size={14} className="text-gray-400 shrink-0" />
+            </button>
 
-          <div
-            dir="ltr"
-            className="h-8 shrink-0 flex items-center gap-0.5 bg-gray-800/60 backdrop-blur-md px-1 rounded-full border border-gray-700/60"
-          >
-            {TIMEFRAMES.map((tf) => (
-              <button
-                key={tf.id}
-                type="button"
-                onClick={() => setTimeframe(tf.id)}
-                className={`h-6 px-2 rounded-full text-[10px] font-mono font-bold transition-all active:scale-95 ${
-                  timeframe === tf.id
-                    ? 'bg-amber-500 text-gray-950 shadow-sm shadow-amber-500/30'
-                    : 'text-gray-300 hover:text-white'
-                }`}
-              >
-                {tf.label}
-              </button>
-            ))}
+            <div
+              dir="ltr"
+              className="h-8 shrink-0 flex flex-wrap items-center gap-0.5 bg-gray-800/60 backdrop-blur-md px-1 rounded-full border border-gray-700/60"
+            >
+              {TIMEFRAMES.map((tf) => (
+                <button
+                  key={tf.id}
+                  type="button"
+                  onClick={() => setTimeframe(tf.id)}
+                  className={`h-6 px-2 rounded-full text-[10px] font-mono font-bold transition-all active:scale-95 ${
+                    timeframe === tf.id
+                      ? 'bg-amber-500 text-gray-950 shadow-sm shadow-amber-500/30'
+                      : 'text-gray-300 hover:text-white'
+                  }`}
+                >
+                  {tf.label}
+                </button>
+              ))}
+            </div>
           </div>
-
-          {onAddToPortfolio && (
-            <button
-              type="button"
-              onClick={handleQuickAddToPortfolio}
-              title={t('superchart.addToPortfolio')}
-              className="h-8 shrink-0 flex items-center gap-1.5 px-3 rounded-full bg-emerald-500/15 backdrop-blur-md hover:bg-emerald-500/25 border border-emerald-400/40 text-[11px] font-extrabold text-emerald-300 transition-all active:scale-95"
-            >
-              <Briefcase size={14} className="shrink-0" />
-              <span>{t('superchart.addToPortfolio')}</span>
-            </button>
-          )}
-
-          {onOpenResilience && (
-            <button
-              type="button"
-              onClick={onOpenResilience}
-              title={t('resilience.title')}
-              className="h-8 shrink-0 flex items-center gap-1 px-3 rounded-full bg-amber-500/15 backdrop-blur-md hover:bg-amber-500/25 border border-amber-400/40 text-[11px] font-extrabold text-amber-300 transition-all active:scale-95"
-            >
-              <span>RS</span>
-            </button>
-          )}
-        </div>
-
-        {/* Row 2: Scrollable Action Buttons Strip */}
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar whitespace-nowrap px-2 py-1.5 w-full">
-          <button
-            type="button"
-            onClick={() => setShowLegend((v) => !v)}
-            title={showLegend ? 'مخفی کردن اطلاعات OHLCV' : 'نمایش اطلاعات OHLCV'}
-            aria-label={showLegend ? 'مخفی کردن اطلاعات OHLCV' : 'نمایش اطلاعات OHLCV'}
-            className={`h-8 w-8 shrink-0 rounded-full border flex items-center justify-center backdrop-blur-md transition-all active:scale-95 ${
-              showLegend
-                ? 'bg-gray-800/60 border-gray-700/80 text-gray-200 hover:text-white'
-                : 'bg-gray-900/60 border-gray-800 text-gray-500 hover:text-gray-300'
-            }`}
-          >
-            {showLegend ? <Eye size={14} /> : <EyeOff size={14} />}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setIsIndicatorsModalOpen(true)}
-            className="h-8 shrink-0 flex items-center gap-1.5 px-3 rounded-full bg-gray-800/60 backdrop-blur-md hover:bg-gray-700/70 border border-gray-700/70 text-[11px] font-bold text-emerald-300 transition-all active:scale-95"
-          >
-            <SlidersHorizontal size={14} className="shrink-0" />
-            <span>اندیکاتورها ({activeIndicators.length})</span>
-          </button>
-
-          <span
-            dir="rtl"
-            className="h-8 shrink-0 inline-flex items-center gap-1.5 px-3 rounded-full bg-gray-800/60 backdrop-blur-md border border-amber-500/35 text-[11px] font-bold text-amber-300"
-            title={t('superchart.backtest.dailyQuota', { count: typeof dailyFreeBacktests === 'number' ? dailyFreeBacktests : 3 })}
-          >
-            <FlaskConical size={14} className="text-amber-400 shrink-0" />
-            <span>{t('superchart.backtestBalance', { count: typeof dailyFreeBacktests === 'number' ? dailyFreeBacktests : 3 })}</span>
-          </span>
-
-          <span
-            dir="rtl"
-            className="h-8 shrink-0 inline-flex items-center gap-1.5 px-3 rounded-full bg-gray-800/60 backdrop-blur-md border border-violet-500/30 text-[11px] font-medium text-gray-200"
-          >
-            <Brain size={14} className="text-violet-400 shrink-0" />
-            <span>{aiBalanceText}</span>
-          </span>
-
-          <button
-            type="button"
-            onClick={handleOpenRecentAi}
-            title={t('superchart.recentHistoryTooltip')}
-            className="h-8 shrink-0 flex items-center gap-1.5 px-3 rounded-full bg-gray-800/60 backdrop-blur-md hover:bg-gray-700/70 border border-gray-700/70 text-[11px] font-bold text-gray-200 transition-all active:scale-95"
-          >
-            <History size={14} className="shrink-0" />
-            <span>{t('superchart.recentHistory')}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={needsBuyTokens ? handleBuyTokens : handleAnalyzeWithAi}
-            disabled={isAnalyzingAi}
-            title={needsBuyTokens ? t('superchart.buyTokensTooltip') : t('superchart.analyzeTooltip')}
-            className={`h-8 shrink-0 flex items-center gap-1.5 px-3.5 rounded-full border text-[11px] font-extrabold backdrop-blur-md transition-all active:scale-95 ${
-              isAnalyzingAi
-                ? 'bg-violet-950/70 border-violet-500/40 text-violet-300 cursor-wait'
-                : needsBuyTokens
-                ? 'bg-gradient-to-r from-amber-500/90 to-orange-500/90 hover:brightness-110 border-amber-400/50 text-gray-950 shadow-md shadow-amber-500/20'
-                : 'bg-gradient-to-r from-violet-600/90 to-indigo-600/90 hover:brightness-110 border-violet-400/40 text-white shadow-md shadow-violet-500/20'
-            }`}
-          >
-            {isAnalyzingAi ? <Loader2 size={14} className="animate-spin shrink-0" /> : <Brain size={14} className="shrink-0" />}
-            <span>
-              {isAnalyzingAi ? t('superchart.analyzing') : needsBuyTokens ? t('superchart.buyAiTokens') : t('superchart.aiAnalysis')}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setIsBacktestOpen((v) => !v)}
-            title={t('superchart.backtest.title')}
-            className={`h-8 shrink-0 flex items-center gap-1.5 px-3 rounded-full border text-[11px] font-extrabold backdrop-blur-md transition-all active:scale-95 ${
-              isBacktestOpen
-                ? 'bg-amber-500/25 border-amber-400/70 text-amber-200 shadow-md shadow-amber-500/15'
-                : 'bg-gray-800/60 hover:bg-gray-700/70 border-gray-700/70 text-amber-300'
-            }`}
-          >
-            <FlaskConical size={14} className="shrink-0" />
-            <span>{t('superchart.backtest.button')}</span>
-          </button>
 
           <button
             type="button"
             onClick={handleToggleLandscape}
-            className="h-8 shrink-0 flex items-center gap-1.5 px-3.5 rounded-full bg-gradient-to-r from-amber-500 to-yellow-400 hover:brightness-110 text-gray-950 text-[11px] font-extrabold shadow-md shadow-amber-500/20 transition-all active:scale-95"
+            className="h-8 shrink-0 flex items-center gap-1.5 px-3 rounded-full bg-gradient-to-r from-amber-500 to-yellow-400 hover:brightness-110 text-gray-950 text-[11px] font-extrabold shadow-md shadow-amber-500/20 transition-all active:scale-95"
           >
             {isLandscape ? <X size={14} className="shrink-0" /> : <Smartphone size={14} className="shrink-0" />}
             <span>{isLandscape ? t('superchart.exitLandscape') : t('superchart.landscape')}</span>
           </button>
+        </div>
+
+        {/* Row 2: Essential Actions Only (No Horizontal Scroll) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 w-full">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowLegend((v) => !v)}
+              title={showLegend ? 'مخفی کردن اطلاعات OHLCV' : 'نمایش اطلاعات OHLCV'}
+              aria-label={showLegend ? 'مخفی کردن اطلاعات OHLCV' : 'نمایش اطلاعات OHLCV'}
+              className={`h-8 w-8 shrink-0 rounded-full border flex items-center justify-center backdrop-blur-md transition-all active:scale-95 ${
+                showLegend
+                  ? 'bg-gray-800/60 border-gray-700/80 text-gray-200 hover:text-white'
+                  : 'bg-gray-900/60 border-gray-800 text-gray-500 hover:text-gray-300'
+              }`}
+            >
+              {showLegend ? <Eye size={14} /> : <EyeOff size={14} />}
+            </button>
+
+            {onAddToPortfolio && (
+              <button
+                type="button"
+                onClick={handleQuickAddToPortfolio}
+                title={t('superchart.addToPortfolio')}
+                className="h-8 shrink-0 flex items-center gap-1.5 px-3 rounded-full bg-emerald-500/15 backdrop-blur-md hover:bg-emerald-500/25 border border-emerald-400/40 text-[11px] font-extrabold text-emerald-300 transition-all active:scale-95"
+              >
+                <Briefcase size={14} className="shrink-0" />
+                <span>{t('superchart.addToPortfolio')}</span>
+              </button>
+            )}
+          </div>
+
+          {/* Advanced Tools Dropdown Trigger */}
+          <div ref={toolsMenuRef} className="relative">
+            {isToolsMenuOpen && (
+              <div
+                aria-hidden="true"
+                onClick={() => setIsToolsMenuOpen(false)}
+                className="fixed inset-0 z-40"
+              />
+            )}
+
+            <button
+              type="button"
+              aria-expanded={isToolsMenuOpen}
+              aria-haspopup="menu"
+              onClick={() => setIsToolsMenuOpen((prev) => !prev)}
+              className={`relative z-50 h-8 shrink-0 flex items-center gap-1.5 px-3.5 rounded-full border text-[11px] font-extrabold backdrop-blur-md transition-all active:scale-95 ${
+                isToolsMenuOpen
+                  ? 'bg-amber-500/20 border-amber-400/70 text-amber-200 shadow-lg shadow-amber-500/15'
+                  : 'bg-gray-800/60 hover:bg-gray-700/70 border-gray-700/70 text-amber-300'
+              }`}
+            >
+              <Zap size={14} className="shrink-0 text-amber-400" />
+              <span>{t('superchart.advancedTools')}</span>
+              <ChevronDown
+                size={13}
+                className={`shrink-0 transition-transform duration-200 ${isToolsMenuOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+
+            {/* Animated Dropdown Menu */}
+            <div
+              role="menu"
+              className={`absolute left-0 top-full mt-2 w-60 z-50 rounded-2xl bg-gray-900/95 backdrop-blur-xl border border-gray-700/80 shadow-2xl p-1.5 space-y-1 transition-all duration-200 origin-top-left ${
+                isToolsMenuOpen
+                  ? 'scale-100 opacity-100 pointer-events-auto'
+                  : 'scale-95 opacity-0 pointer-events-none'
+              }`}
+            >
+              {onOpenResilience && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsToolsMenuOpen(false);
+                    onOpenResilience();
+                  }}
+                  className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl hover:bg-amber-500/15 text-right text-[11px] font-bold text-amber-300 transition-colors"
+                >
+                  <span className="flex items-center gap-2">
+                    <Activity size={14} className="shrink-0 text-amber-400" />
+                    <span>{t('superchart.toolsMenu.smartAnalysisRs')}</span>
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                role="menuitem"
+                disabled={isAnalyzingAi}
+                onClick={() => {
+                  setIsToolsMenuOpen(false);
+                  if (needsBuyTokens) {
+                    handleBuyTokens();
+                  } else {
+                    handleAnalyzeWithAi();
+                  }
+                }}
+                className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl hover:bg-violet-500/15 disabled:opacity-60 text-right text-[11px] font-bold text-violet-300 transition-colors"
+              >
+                <span className="flex items-center gap-2">
+                  {isAnalyzingAi ? (
+                    <Loader2 size={14} className="shrink-0 animate-spin" />
+                  ) : (
+                    <Brain size={14} className="shrink-0 text-violet-400" />
+                  )}
+                  <span>
+                    {isAnalyzingAi
+                      ? t('superchart.analyzing')
+                      : needsBuyTokens
+                      ? t('superchart.buyAiTokens')
+                      : t('superchart.toolsMenu.smartAnalysisChart')}
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setIsToolsMenuOpen(false);
+                  setIsBacktestOpen(true);
+                }}
+                className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl hover:bg-amber-500/15 text-right text-[11px] font-bold text-gray-100 transition-colors"
+              >
+                <span className="flex items-center gap-2">
+                  <FlaskConical size={14} className="shrink-0 text-amber-400" />
+                  <span>{t('superchart.toolsMenu.strategyBacktest')}</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setIsToolsMenuOpen(false);
+                  handleOpenRecentAi();
+                }}
+                className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl hover:bg-gray-800/90 text-right text-[11px] font-bold text-gray-200 transition-colors"
+              >
+                <span className="flex items-center gap-2">
+                  <History size={14} className="shrink-0 text-gray-400" />
+                  <span>{t('superchart.toolsMenu.aiBacktestHistory')}</span>
+                </span>
+              </button>
+
+              <div className="h-px bg-gray-800/80 my-1" />
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setIsToolsMenuOpen(false);
+                  setIsIndicatorsModalOpen(true);
+                }}
+                className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl hover:bg-emerald-500/15 text-right text-[11px] font-bold text-emerald-300 transition-colors"
+              >
+                <span className="flex items-center gap-2">
+                  <SlidersHorizontal size={14} className="shrink-0 text-emerald-400" />
+                  <span>
+                    {t('superchart.toolsMenu.indicators')} ({activeIndicators.length})
+                  </span>
+                </span>
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 

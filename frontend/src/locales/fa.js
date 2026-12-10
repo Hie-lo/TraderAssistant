@@ -103,6 +103,14 @@ const fa = {
     recentDrawerEmpty: 'هنوز تحلیلی برای {symbol} ثبت نشده است.',
     loadingHistory: 'در حال بارگذاری تاریخچه...',
     addToPortfolio: '+ افزودن به سبد',
+    advancedTools: 'ابزارهای پیشرفته',
+    toolsMenu: {
+      smartAnalysisRs: 'تحلیل هوشمند (RS)',
+      smartAnalysisChart: 'تحلیل هوشمند چارت (AI)',
+      strategyBacktest: 'بک‌تست استراتژی',
+      aiBacktestHistory: 'تاریخچه بک‌تست/هوش مصنوعی',
+      indicators: 'اندیکاتورها',
+    },
     tools: {
       ruler: 'خط‌کش (اندازه‌گیری درصد و بازه زمانی)',
       rect: 'باکس / محدوده اردربلاک',
@@ -129,7 +137,7 @@ const fa = {
       mockNotice: 'داده پیش‌نمایش (Mock): نتایج تاریخی برای تست رابط بک‌تست شبیه‌سازی شده‌اند.',
       invalidCapital: 'لطفاً سرمایه اولیه معتبر (بیشتر از صفر) وارد کنید.',
       error: 'خطا در اجرای بک‌تست. لطفاً دوباره تلاش کنید.',
-      dailyQuota: 'سهمیه رایگان بک‌تست امروز: {count}',
+      dailyQuota: 'سهمیه بک‌تست شما: {count}',
       quotaExhausted: 'سهمیه رایگان روزانه بک‌تست به پایان رسیده است.',
       readyToast: '✅ نتیجه بک‌تست شما آماده است',
       readyToastHint: 'برای مشاهده جزئیات روی این اعلان کلیک کنید',

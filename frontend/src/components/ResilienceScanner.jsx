@@ -42,7 +42,15 @@ const VolumeBadge = ({ trend }) => {
   );
 };
 
-export default function ResilienceScanner({ onSelectCoin, onBack, onAiBalanceChange, onOpenVipModal }) {
+export default function ResilienceScanner({
+  onSelectCoin,
+  onBack,
+  aiFreeUsesToday = 0,
+  aiDailyFreeLimit = 3,
+  aiTokens = 0,
+  onAiBalanceChange,
+  onOpenVipModal,
+}) {
   const [timeframe, setTimeframe] = useState('1d');
   const [globalData, setGlobalData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -99,6 +107,8 @@ export default function ResilienceScanner({ onSelectCoin, onBack, onAiBalanceCha
   const btcPositive = Number(btc?.changePct || 0) >= 0;
   const activeTfLabel = t(`resilience.tfLabels.${timeframe}`);
   const selectedSymbols = Array.isArray(aiResult?.selectedSymbols) ? aiResult.selectedSymbols : [];
+  const freeAiRemaining = Math.max(0, Number(aiDailyFreeLimit || 3) - Number(aiFreeUsesToday || 0));
+  const aiQuotaBadgeText = `${t('superchart.freeBalance', { count: freeAiRemaining })} | ${t('superchart.tokenBalance', { count: Math.max(0, Number(aiTokens || 0)) })}`;
 
   return (
     <div dir="rtl" className="flex-1 min-h-0 flex flex-col overflow-hidden bg-gray-900">
@@ -334,22 +344,27 @@ export default function ResilienceScanner({ onSelectCoin, onBack, onAiBalanceCha
         title={t('resilience.aiTfPickerTitle')}
         subtitle={t('resilience.aiTfPickerSubtitle')}
       >
-        <div className="grid grid-cols-2 gap-2.5 py-1">
-          {MACRO_TIMEFRAMES.map((tf) => (
-            <button
-              key={tf.id}
-              type="button"
-              onClick={() => handleRunAiAdvisor(tf.id)}
-              className="p-3.5 rounded-2xl bg-gray-950 hover:bg-amber-500/15 border border-gray-800 hover:border-amber-400/60 text-right transition-all flex items-center justify-between gap-2 group"
-            >
-              <span className="text-xs sm:text-sm font-extrabold text-white group-hover:text-amber-300">
-                {t(`resilience.tfOptions.${tf.id}`)}
-              </span>
-              <span dir="ltr" className="font-mono text-[11px] font-bold px-2 py-0.5 rounded-lg bg-gray-900 border border-gray-700 text-amber-300">
-                {tf.id}
-              </span>
-            </button>
-          ))}
+        <div className="space-y-3 py-1">
+          <div className="px-3 py-1.5 rounded-xl bg-gray-950 border border-gray-800 text-[10px] font-bold text-amber-300 text-center">
+            {aiQuotaBadgeText}
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            {MACRO_TIMEFRAMES.map((tf) => (
+              <button
+                key={tf.id}
+                type="button"
+                onClick={() => handleRunAiAdvisor(tf.id)}
+                className="p-3.5 rounded-2xl bg-gray-950 hover:bg-amber-500/15 border border-gray-800 hover:border-amber-400/60 text-right transition-all flex items-center justify-between gap-2 group"
+              >
+                <span className="text-xs sm:text-sm font-extrabold text-white group-hover:text-amber-300">
+                  {t(`resilience.tfOptions.${tf.id}`)}
+                </span>
+                <span dir="ltr" className="font-mono text-[11px] font-bold px-2 py-0.5 rounded-lg bg-gray-900 border border-gray-700 text-amber-300">
+                  {tf.id}
+                </span>
+              </button>
+            ))}
+          </div>
         </div>
       </CenteredModal>
 
@@ -412,6 +427,9 @@ export default function ResilienceScanner({ onSelectCoin, onBack, onAiBalanceCha
           </div>
         ) : aiResult ? (
           <div className="space-y-3.5 text-right">
+            <div className="px-3 py-1.5 rounded-xl bg-gray-950 border border-gray-800 text-[10px] font-bold text-amber-300 text-center">
+              {aiQuotaBadgeText}
+            </div>
             {selectedSymbols.length > 0 && (
               <div className="bg-amber-950/25 border border-amber-500/35 rounded-2xl p-3 space-y-2">
                 <span className="block text-[10px] font-bold text-amber-300/90">
