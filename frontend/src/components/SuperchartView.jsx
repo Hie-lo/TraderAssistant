@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
-import { init, dispose } from 'klinecharts';
+import { init, dispose, registerOverlay, getOverlayClass } from 'klinecharts';
 import {
   TrendingUp,
   ArrowUpRight,
   Minus,
+  Ruler,
+  Square,
   Trash2,
   Eye,
   EyeOff,
@@ -16,6 +18,7 @@ import {
   Loader2,
   History,
   Briefcase,
+  FlaskConical,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { chartStreamManager, normalizeCandlePayload } from '../services/ChartStreamManager';
@@ -36,10 +39,207 @@ const TIMEFRAMES = [
 ];
 
 const DRAWING_TOOLS = [
-  { id: 'segment', label: 'Trendline', Icon: TrendingUp },
-  { id: 'rayLine', label: 'Ray', Icon: ArrowUpRight },
-  { id: 'horizontalStraightLine', label: 'Horizontal', Icon: Minus },
+  { id: 'ruler', labelKey: 'superchart.tools.ruler', Icon: Ruler },
+  { id: 'rect', labelKey: 'superchart.tools.rect', Icon: Square },
+  { id: 'segment', labelKey: 'superchart.tools.segment', Icon: TrendingUp },
+  { id: 'rayLine', labelKey: 'superchart.tools.rayLine', Icon: ArrowUpRight },
+  { id: 'horizontalStraightLine', labelKey: 'superchart.tools.horizontalStraightLine', Icon: Minus },
 ];
+
+const BACKTEST_STRATEGIES = [
+  { id: 'RSI Oversold', label: 'RSI Oversold (اشباع فروش)' },
+  { id: 'MACD Crossover', label: 'MACD Crossover (تقاطع مکدی)' },
+  { id: 'EMA Golden Cross', label: 'EMA Golden Cross (تقاطع طلایی)' },
+  { id: 'Breakout + Volume', label: 'Breakout + Volume (شکست پرحجم)' },
+];
+
+const hexToRgba = (hex, alpha = 0.16) => {
+  if (typeof hex !== 'string' || !hex.startsWith('#')) {
+    return `rgba(59, 130, 246, ${alpha})`;
+  }
+  const clean = hex.slice(1);
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  const num = parseInt(full, 16);
+  if (Number.isNaN(num)) return `rgba(59, 130, 246, ${alpha})`;
+  const r = (num >> 16) & 255;
+  const g = (num >> 8) & 255;
+  const b = num & 255;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+};
+
+const formatDurationMs = (ms) => {
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  const totalMins = Math.round(ms / 60000);
+  if (totalMins < 60) return `${totalMins}m`;
+  const totalHours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (totalHours < 24) return mins > 0 ? `${totalHours}h ${mins}m` : `${totalHours}h`;
+  const days = Math.floor(totalHours / 24);
+  const hours = totalHours % 24;
+  return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+};
+
+const formatRulerPriceDiff = (diff, refPrice) => {
+  const abs = Math.abs(diff);
+  const sign = diff >= 0 ? '+' : '-';
+  if (Math.abs(refPrice) < 0.01) return `${sign}${abs.toFixed(6)}`;
+  if (Math.abs(refPrice) < 10) return `${sign}${abs.toFixed(4)}`;
+  return `${sign}${abs.toFixed(2)}`;
+};
+
+const registerCustomChartOverlays = () => {
+  if (!getOverlayClass('rect')) {
+    registerOverlay({
+      name: 'rect',
+      totalStep: 3,
+      needDefaultPointFigure: true,
+      needDefaultXAxisFigure: true,
+      needDefaultYAxisFigure: true,
+      createPointFigures: ({ coordinates, overlay }) => {
+        if (!Array.isArray(coordinates) || coordinates.length < 2) return [];
+        const [p1, p2] = coordinates;
+        const x = Math.min(p1.x, p2.x);
+        const y = Math.min(p1.y, p2.y);
+        const width = Math.max(1, Math.abs(p2.x - p1.x));
+        const height = Math.max(1, Math.abs(p2.y - p1.y));
+        const lineColor = overlay?.styles?.line?.color || '#3b82f6';
+        return [
+          {
+            type: 'rect',
+            attrs: { x, y, width, height },
+            styles: {
+              style: 'stroke_fill',
+              color: hexToRgba(lineColor, 0.14),
+              borderColor: lineColor,
+              borderSize: overlay?.styles?.line?.size || 2,
+              borderRadius: 2,
+            },
+          },
+        ];
+      },
+    });
+  }
+
+  if (!getOverlayClass('ruler')) {
+    registerOverlay({
+      name: 'ruler',
+      totalStep: 3,
+      needDefaultPointFigure: true,
+      needDefaultXAxisFigure: true,
+      needDefaultYAxisFigure: true,
+      createPointFigures: ({ coordinates, overlay, bounding }) => {
+        if (!Array.isArray(coordinates) || coordinates.length < 2) return [];
+        const pts = overlay?.points || [];
+        if (pts.length < 2) return [];
+
+        const [c1, c2] = coordinates;
+        const [p1, p2] = pts;
+        const v1 = Number(p1?.value ?? 0);
+        const v2 = Number(p2?.value ?? 0);
+        const diff = v2 - v1;
+        const pct = v1 !== 0 ? (diff / v1) * 100 : 0;
+        const isGain = diff >= 0;
+        const baseColor = isGain ? '#10b981' : '#f43f5e';
+        const customColor = overlay?.styles?.line?.color;
+        const accentColor =
+          customColor && customColor !== '#3b82f6' ? customColor : baseColor;
+
+        const x = Math.min(c1.x, c2.x);
+        const y = Math.min(c1.y, c2.y);
+        const width = Math.max(1, Math.abs(c2.x - c1.x));
+        const height = Math.max(1, Math.abs(c2.y - c1.y));
+        const midX = x + width / 2;
+        const midY = y + height / 2;
+
+        const bars =
+          typeof p1?.dataIndex === 'number' && typeof p2?.dataIndex === 'number'
+            ? Math.abs(p2.dataIndex - p1.dataIndex)
+            : null;
+        const timeStr =
+          typeof p1?.timestamp === 'number' && typeof p2?.timestamp === 'number'
+            ? formatDurationMs(Math.abs(p2.timestamp - p1.timestamp))
+            : '';
+
+        const pctSign = pct >= 0 ? '+' : '';
+        const diffStr = formatRulerPriceDiff(diff, v1);
+        const parts = [`${pctSign}${pct.toFixed(2)}% (${diffStr})`];
+        if (bars !== null) parts.push(`${bars} bars`);
+        if (timeStr) parts.push(timeStr);
+        const labelText = parts.join(' • ');
+
+        const maxW = Number(bounding?.width || 320);
+        const maxH = Number(bounding?.height || 260);
+        const labelX = Math.min(Math.max(midX, 90), Math.max(90, maxW - 90));
+        const rawLabelY = isGain ? y - 28 : y + height + 8;
+        const labelY = Math.min(Math.max(rawLabelY, 6), Math.max(6, maxH - 26));
+
+        return [
+          {
+            type: 'rect',
+            attrs: { x, y, width, height },
+            styles: {
+              style: 'stroke_fill',
+              color: hexToRgba(accentColor, 0.14),
+              borderColor: accentColor,
+              borderSize: 1.5,
+              borderStyle: 'dashed',
+              borderDashedValue: [4, 3],
+            },
+          },
+          {
+            type: 'line',
+            attrs: {
+              coordinates: [
+                { x, y: midY },
+                { x: x + width, y: midY },
+              ],
+            },
+            styles: { style: 'dashed', color: accentColor, size: 1, dashedValue: [3, 3] },
+            ignoreEvent: true,
+          },
+          {
+            type: 'line',
+            attrs: {
+              coordinates: [
+                { x: midX, y },
+                { x: midX, y: y + height },
+              ],
+            },
+            styles: { style: 'dashed', color: accentColor, size: 1, dashedValue: [3, 3] },
+            ignoreEvent: true,
+          },
+          {
+            type: 'text',
+            attrs: {
+              x: labelX,
+              y: labelY,
+              text: labelText,
+              align: 'center',
+              baseline: 'top',
+            },
+            styles: {
+              style: 'stroke_fill',
+              color: '#f8fafc',
+              size: 11,
+              weight: 'bold',
+              backgroundColor: 'rgba(15, 23, 42, 0.92)',
+              borderColor: accentColor,
+              borderSize: 1,
+              borderRadius: 6,
+              paddingLeft: 8,
+              paddingRight: 8,
+              paddingTop: 4,
+              paddingBottom: 4,
+            },
+            ignoreEvent: true,
+          },
+        ];
+      },
+    });
+  }
+};
+
+registerCustomChartOverlays();
 
 const SHAPE_COLORS = [
   '#3b82f6',
@@ -239,6 +439,7 @@ const SuperchartView = ({
   onOpenResilience,
   onAddToPortfolio,
   onForceVipLock,
+  isDesktopLandscape = false,
 }) => {
   const wrapperRef = useRef(null);
   const containerRef = useRef(null);
@@ -292,6 +493,13 @@ const SuperchartView = ({
   const [isRecentAiOpen, setIsRecentAiOpen] = useState(false);
   const [recentAiItems, setRecentAiItems] = useState([]);
   const [loadingRecentAi, setLoadingRecentAi] = useState(false);
+  const [isBacktestOpen, setIsBacktestOpen] = useState(false);
+  const [btCapital, setBtCapital] = useState('1000');
+  const [btLeverage, setBtLeverage] = useState(10);
+  const [btStrategy, setBtStrategy] = useState(BACKTEST_STRATEGIES[0].id);
+  const [btLoading, setBtLoading] = useState(false);
+  const [btResult, setBtResult] = useState(null);
+  const [btError, setBtError] = useState(null);
   const aiToastTimerRef = useRef(null);
 
   const symbolRef = useRef(symbol);
@@ -302,6 +510,7 @@ const SuperchartView = ({
 
   const selectedOverlayRef = useRef(selectedOverlay);
   selectedOverlayRef.current = selectedOverlay;
+  const pendingOverlayIdRef = useRef(null);
 
   const computeDragHandlePos = useCallback((overlayObj) => {
     const chart = chartRef.current;
@@ -376,6 +585,9 @@ const SuperchartView = ({
           },
         },
         onDrawEnd: ({ overlay }) => {
+          if (overlay?.id && pendingOverlayIdRef.current === overlay.id) {
+            pendingOverlayIdRef.current = null;
+          }
           setActiveTool(null);
           persistDrawingsForCurrentSymbol();
           if (overlay) {
@@ -530,8 +742,10 @@ const SuperchartView = ({
     chart.subscribeAction('onPaneDrag', handlePaneLayoutSync);
 
     const handleResize = () => {
-      chartRef.current?.resize();
-      handlePaneLayoutSync();
+      window.requestAnimationFrame(() => {
+        chartRef.current?.resize();
+        handlePaneLayoutSync();
+      });
     };
 
     let observer = null;
@@ -540,6 +754,7 @@ const SuperchartView = ({
       observer.observe(container);
     }
     window.addEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', handleResize);
     const sepInitRaf = window.requestAnimationFrame(syncSeparatorHandles);
 
     return () => {
@@ -548,6 +763,7 @@ const SuperchartView = ({
       dragCleanupRef.current?.();
       sepDragCleanupRef.current?.();
       window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
       observer?.disconnect();
       chart.unsubscribeAction('onScroll', syncSelectedHandle);
       chart.unsubscribeAction('onZoom', syncSelectedHandle);
@@ -558,12 +774,12 @@ const SuperchartView = ({
     };
   }, [computeDragHandlePos, syncSeparatorHandles]);
 
-  // 2. Sync dynamic Y-axis thickness & OHLCV legend visibility without reloading data
+  // 2. Sync dynamic Y-axis thickness, OHLCV legend visibility & desktop split resizing without reloading data
   useEffect(() => {
     safeWriteJson(LEGEND_STORAGE_KEY, showLegend);
     const chart = chartRef.current;
     if (!chart) return undefined;
-    chart.setStyles(buildSuperchartStyles(showLegend, isLandscape));
+    chart.setStyles(buildSuperchartStyles(showLegend, isLandscape || isDesktopLandscape));
     const timer = window.setTimeout(() => {
       chartRef.current?.resize();
       syncSeparatorHandles();
@@ -572,7 +788,7 @@ const SuperchartView = ({
       }
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [showLegend, isLandscape, isCssRotated, computeDragHandlePos, syncSeparatorHandles]);
+  }, [showLegend, isLandscape, isCssRotated, isDesktopLandscape, isBacktestOpen, computeDragHandlePos, syncSeparatorHandles]);
 
   // 3. Landscape Touch/Click/Mouse Coordinate Transformer
   // Maps physical portrait screen coordinates against chartRootEl.getBoundingClientRect()
@@ -911,6 +1127,14 @@ const SuperchartView = ({
       return;
     }
 
+    const isFinePointer = window.matchMedia?.('(pointer: fine)')?.matches ?? false;
+    if (isDesktopLandscape || isFinePointer || window.innerWidth > window.innerHeight) {
+      // Desktop / already-landscape screens expand to full viewport without CSS 90deg rotation
+      setIsLandscape(true);
+      setIsCssRotated(false);
+      return;
+    }
+
     let nativeLocked = false;
     try {
       if (window.screen?.orientation?.lock) {
@@ -928,11 +1152,23 @@ const SuperchartView = ({
   const handleActivateDrawingTool = (toolId) => {
     const chart = chartRef.current;
     if (!chart) return;
+    if (pendingOverlayIdRef.current) {
+      chart.removeOverlay({ id: pendingOverlayIdRef.current });
+      pendingOverlayIdRef.current = null;
+    }
+    if (activeTool === toolId) {
+      setActiveTool(null);
+      return;
+    }
     setActiveTool(toolId);
-    chart.createOverlay(attachOverlayLifecycle({ name: toolId }));
+    const createdId = chart.createOverlay(attachOverlayLifecycle({ name: toolId }));
+    if (typeof createdId === 'string') {
+      pendingOverlayIdRef.current = createdId;
+    }
   };
 
   const handleClearDrawings = () => {
+    pendingOverlayIdRef.current = null;
     chartRef.current?.removeOverlay();
     setSelectedOverlay(null);
     setDragHandlePos(null);
@@ -1078,6 +1314,31 @@ const SuperchartView = ({
       showAiToast(err?.message || t('superchart.historyError'));
     } finally {
       setLoadingRecentAi(false);
+    }
+  };
+
+  const handleRunBacktest = async (e) => {
+    e?.preventDefault?.();
+    const cap = parseFloat(btCapital);
+    if (!Number.isFinite(cap) || cap <= 0) {
+      setBtError(t('superchart.backtest.invalidCapital'));
+      return;
+    }
+    setBtError(null);
+    setBtLoading(true);
+    try {
+      const res = await api.runBacktest({
+        symbol,
+        timeframe,
+        initialCapital: cap,
+        leverage: Math.min(50, Math.max(1, Number(btLeverage) || 1)),
+        strategy: btStrategy,
+      });
+      setBtResult(res);
+    } catch (err) {
+      setBtError(err?.message || t('superchart.backtest.error'));
+    } finally {
+      setBtLoading(false);
     }
   };
 
@@ -1260,6 +1521,207 @@ const SuperchartView = ({
     [pairOptions, symbol]
   );
 
+  const renderBacktestPanelBody = () => {
+    const isPositive = Number(btResult?.netProfit ?? 0) >= 0;
+    return (
+      <div dir="rtl" className="flex flex-col h-full min-h-0">
+        <div className="shrink-0 px-4 py-3 border-b border-gray-800/90 flex items-center justify-between gap-2 bg-gray-950/90">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-amber-500/20 border border-amber-400/40 text-amber-300 text-[10px] font-black">
+                {t('superchart.backtest.badge')}
+              </span>
+              <h3 className="text-xs sm:text-sm font-extrabold text-amber-300 truncate">
+                {t('superchart.backtest.title')}
+              </h3>
+            </div>
+            <p className="text-[10px] text-gray-400 mt-0.5 flex items-center gap-1.5">
+              <span>{t('superchart.backtest.subtitle')}</span>
+              <bdi dir="ltr" className="font-mono text-amber-400/90 font-bold">
+                {symbol} · {timeframe}
+              </bdi>
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setIsBacktestOpen(false)}
+            aria-label="بستن پنل بک‌تست"
+            className="w-7 h-7 rounded-lg bg-gray-900 hover:bg-gray-800 border border-gray-700/80 text-gray-400 hover:text-white flex items-center justify-center shrink-0"
+          >
+            <X size={14} />
+          </button>
+        </div>
+
+        <form onSubmit={handleRunBacktest} className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3.5">
+          {/* Initial Capital */}
+          <div>
+            <label className="block text-[11px] font-bold text-gray-300 mb-1.5">
+              {t('superchart.backtest.initialCapital')}
+            </label>
+            <input
+              type="number"
+              min="1"
+              step="any"
+              dir="ltr"
+              value={btCapital}
+              onChange={(e) => setBtCapital(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-gray-900 border border-gray-700/80 focus:border-amber-500/70 outline-none text-xs font-mono font-bold text-white"
+              placeholder="1000"
+            />
+            <div dir="ltr" className="flex items-center gap-1.5 mt-1.5">
+              {[500, 1000, 5000, 10000].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setBtCapital(String(preset))}
+                  className={`flex-1 py-1 rounded-lg text-[10px] font-mono font-bold border transition-colors ${
+                    Number(btCapital) === preset
+                      ? 'bg-amber-500/20 border-amber-400/60 text-amber-300'
+                      : 'bg-gray-900 border-gray-800 text-gray-400 hover:text-gray-200'
+                  }`}
+                >
+                  ${preset.toLocaleString()}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Leverage Slider 1x - 50x */}
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-[11px] font-bold text-gray-300">
+                {t('superchart.backtest.leverage')}
+              </label>
+              <bdi dir="ltr" className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/35 text-xs font-mono font-extrabold text-amber-300">
+                {btLeverage}x
+              </bdi>
+            </div>
+            <input
+              type="range"
+              min={1}
+              max={50}
+              step={1}
+              dir="ltr"
+              value={btLeverage}
+              onChange={(e) => setBtLeverage(Number(e.target.value))}
+              className="w-full accent-amber-400 cursor-pointer"
+            />
+            <div dir="ltr" className="flex items-center gap-1.5 mt-1">
+              {[1, 5, 10, 20, 50].map((lev) => (
+                <button
+                  key={lev}
+                  type="button"
+                  onClick={() => setBtLeverage(lev)}
+                  className={`flex-1 py-1 rounded-lg text-[10px] font-mono font-bold border transition-colors ${
+                    btLeverage === lev
+                      ? 'bg-amber-500/20 border-amber-400/60 text-amber-300'
+                      : 'bg-gray-900 border-gray-800 text-gray-400 hover:text-gray-200'
+                  }`}
+                >
+                  {lev}x
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Strategy Selector */}
+          <div>
+            <label className="block text-[11px] font-bold text-gray-300 mb-1.5">
+              {t('superchart.backtest.strategy')}
+            </label>
+            <select
+              value={btStrategy}
+              onChange={(e) => setBtStrategy(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-gray-900 border border-gray-700/80 focus:border-amber-500/70 outline-none text-xs font-bold text-gray-100"
+            >
+              {BACKTEST_STRATEGIES.map((st) => (
+                <option key={st.id} value={st.id}>
+                  {st.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {btError && (
+            <div className="px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/40 text-[11px] text-rose-300 font-bold">
+              {btError}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={btLoading}
+            className="w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-400 hover:brightness-110 disabled:opacity-60 text-gray-950 font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-lg shadow-amber-500/20 transition-all"
+          >
+            {btLoading ? <Loader2 size={14} className="animate-spin" /> : <FlaskConical size={14} />}
+            <span>{btLoading ? t('superchart.backtest.running') : t('superchart.backtest.runButton')}</span>
+          </button>
+
+          {/* Backtest Results */}
+          {btResult && (
+            <div className="pt-2 space-y-2.5 border-t border-gray-800/80">
+              <div className="grid grid-cols-2 gap-2">
+                <div className="p-2.5 rounded-xl bg-gray-900/90 border border-gray-800">
+                  <div className="text-[10px] text-gray-400">{t('superchart.backtest.totalTrades')}</div>
+                  <div dir="ltr" className="text-sm font-mono font-extrabold text-white mt-0.5 text-left">
+                    {btResult.totalTrades}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-xl bg-gray-900/90 border border-gray-800">
+                  <div className="text-[10px] text-gray-400">{t('superchart.backtest.winRate')}</div>
+                  <div dir="ltr" className="text-sm font-mono font-extrabold text-amber-300 mt-0.5 text-left">
+                    {Number(btResult.winRate).toFixed(1)}%
+                  </div>
+                </div>
+                <div
+                  className={`col-span-2 p-3 rounded-xl border ${
+                    isPositive
+                      ? 'bg-amber-500/10 border-amber-400/40'
+                      : 'bg-rose-500/10 border-rose-500/40'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-gray-300">
+                      {t('superchart.backtest.netProfit')}
+                    </span>
+                    <bdi
+                      dir="ltr"
+                      className={`text-sm font-mono font-black ${
+                        isPositive ? 'text-amber-300' : 'text-rose-400'
+                      }`}
+                    >
+                      {isPositive ? '+' : ''}
+                      ${Number(btResult.netProfit).toLocaleString()} ({isPositive ? '+' : ''}
+                      {Number(btResult.netProfitPct).toFixed(2)}%)
+                    </bdi>
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-xl bg-gray-900/90 border border-gray-800">
+                  <div className="text-[10px] text-gray-400">{t('superchart.backtest.maxDrawdown')}</div>
+                  <div dir="ltr" className="text-xs font-mono font-extrabold text-rose-400 mt-0.5 text-left">
+                    -{Number(btResult.maxDrawdownPct).toFixed(2)}%
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-xl bg-gray-900/90 border border-gray-800">
+                  <div className="text-[10px] text-gray-400">{t('superchart.backtest.profitFactor')}</div>
+                  <div dir="ltr" className="text-xs font-mono font-extrabold text-emerald-300 mt-0.5 text-left">
+                    {Number(btResult.profitFactor).toFixed(2)}
+                  </div>
+                </div>
+              </div>
+
+              {btResult.isMock && (
+                <p className="text-[10px] text-gray-500 leading-relaxed bg-gray-900/60 border border-gray-800/80 rounded-xl px-2.5 py-2">
+                  {t('superchart.backtest.mockNotice')}
+                </p>
+              )}
+            </div>
+          )}
+        </form>
+      </div>
+    );
+  };
+
   return (
     <div
       ref={wrapperRef}
@@ -1390,6 +1852,22 @@ const SuperchartView = ({
 
           <button
             type="button"
+            onClick={() => setIsBacktestOpen((v) => !v)}
+            title={t('superchart.backtest.title')}
+            className={`flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] sm:text-xs font-extrabold transition-colors ${
+              isBacktestOpen
+                ? 'bg-amber-500/20 border-amber-400/60 text-amber-300'
+                : 'bg-gray-900 hover:bg-gray-800 border-gray-700/80 text-amber-200'
+            }`}
+          >
+            <span className="inline-flex items-center justify-center w-4 h-4 rounded bg-amber-500/20 text-amber-300 text-[9px] font-black">
+              {t('superchart.backtest.badge')}
+            </span>
+            <span>{t('superchart.backtest.button')}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleToggleLandscape}
             className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-gradient-to-r from-amber-500 to-yellow-400 hover:brightness-110 text-gray-950 text-[10px] sm:text-xs font-extrabold shadow shadow-amber-500/20"
           >
@@ -1402,18 +1880,23 @@ const SuperchartView = ({
       {/* Main Chart Body (dir="ltr" keeps Vertical Drawing Sidebar strictly on the LEFT) */}
       <div dir="ltr" className="relative flex-1 min-h-[280px] flex overflow-hidden bg-[#0b0f19]">
         {/* Sleek Left Vertical Drawing Sidebar */}
-        <aside className="w-11 shrink-0 bg-gray-950/95 border-r border-gray-800/90 flex flex-col items-center py-2 gap-1.5 z-20">
-          {DRAWING_TOOLS.map(({ id, label, Icon }) => {
+        <aside
+          data-superchart-ui="true"
+          className="w-11 shrink-0 bg-gray-950/95 border-r border-gray-800/90 flex flex-col items-center py-2 gap-1.5 z-20"
+        >
+          {DRAWING_TOOLS.map(({ id, labelKey, Icon }) => {
             const active = activeTool === id;
+            const label = t(labelKey);
             return (
               <button
                 key={id}
                 type="button"
                 title={label}
+                aria-label={label}
                 onClick={() => handleActivateDrawingTool(id)}
                 className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors border ${
                   active
-                    ? 'bg-amber-500/20 border-amber-500/60 text-amber-300'
+                    ? 'bg-amber-500/20 border-amber-500/60 text-amber-300 shadow shadow-amber-500/15'
                     : 'bg-gray-900/80 border-gray-800 text-gray-400 hover:text-white hover:border-gray-700'
                 }`}
               >
@@ -1426,7 +1909,8 @@ const SuperchartView = ({
 
           <button
             type="button"
-            title="Clear All Drawings"
+            title={t('superchart.tools.clearAll')}
+            aria-label={t('superchart.tools.clearAll')}
             onClick={handleClearDrawings}
             className="w-8 h-8 rounded-lg flex items-center justify-center border border-rose-500/30 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 transition-colors"
           >
@@ -1582,7 +2066,34 @@ const SuperchartView = ({
             </div>
           )}
         </div>
+
+        {/* Desktop Landscape: 30% Right Side Panel for Backtest & Quant Tools (70% Left Chart / 30% Right Panel) */}
+        {isDesktopLandscape && isBacktestOpen && (
+          <aside
+            data-superchart-ui="true"
+            className="w-[30%] min-w-[300px] max-w-[400px] shrink-0 h-full bg-gray-950/95 border-l border-gray-800/90 flex flex-col overflow-hidden z-20"
+          >
+            {renderBacktestPanelBody()}
+          </aside>
+        )}
       </div>
+
+      {/* Mobile / Portrait: Bottom Sheet for Backtest Mode */}
+      {!isDesktopLandscape && isBacktestOpen && (
+        <div
+          data-superchart-ui="true"
+          className="fixed inset-0 z-[10000] bg-slate-950/75 backdrop-blur-sm flex items-end justify-center"
+          onClick={() => setIsBacktestOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg max-h-[82dvh] bg-gray-950 border-t border-x border-gray-800 rounded-t-3xl shadow-2xl overflow-hidden flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-10 h-1 rounded-full bg-gray-700 mx-auto mt-2.5 shrink-0" />
+            {renderBacktestPanelBody()}
+          </div>
+        </div>
+      )}
 
       {/* Global Market Directory Modal */}
       <SymbolDirectoryModal

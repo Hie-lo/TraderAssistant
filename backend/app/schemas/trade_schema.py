@@ -108,3 +108,30 @@ class TradeResponseSchema(CamelModel):
     is_custom_chart: bool = Field(default=False, alias="isCustomChart")
     realized_pnl: Optional[str] = Field(default="0.00", alias="realizedPnl")
     telegram_message_id: Optional[int] = Field(default=None, alias="telegramMessageId")
+
+
+class BacktestRequestSchema(CamelModel):
+    """Input parameters for running a strategy backtest preview."""
+
+    symbol: str = Field(default="BTCUSDT", min_length=2, max_length=24)
+    timeframe: str = Field(default="15m", min_length=1, max_length=8)
+    initial_capital: float = Field(..., gt=0.0, le=100_000_000.0)
+    leverage: int = Field(default=10, ge=1, le=50)
+    strategy: str = Field(..., min_length=1, max_length=64)
+
+
+class BacktestResponseSchema(CamelModel):
+    """Mocked historical backtest PnL summary returned for UI integration."""
+
+    symbol: str
+    timeframe: str
+    strategy: str
+    initial_capital: float
+    leverage: int
+    total_trades: int
+    win_rate: float
+    net_profit: float
+    net_profit_pct: float
+    max_drawdown_pct: float
+    profit_factor: float
+    is_mock: bool = True

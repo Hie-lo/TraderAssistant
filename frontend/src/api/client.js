@@ -601,4 +601,10 @@ export const api = {
   getPortfolios: () => request("/api/v1/portfolios/"),
 
   getPortfolioDetail: (portfolioId) => request(`/api/v1/portfolios/${portfolioId}`),
+
+  runBacktest: (payload) =>
+    request("/api/v1/trade/backtest", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 };

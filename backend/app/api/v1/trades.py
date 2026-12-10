@@ -20,7 +20,13 @@ from app.database.session import AsyncSessionLocal
 from app.models.trade import Trade
 from app.repositories.trade_repo import TradeRepository
 from app.repositories.user_repo import UserRepository
-from app.schemas.trade_schema import TradeCreateSchema, TradeUpdateSchema, TradeResponseSchema
+from app.schemas.trade_schema import (
+    BacktestRequestSchema,
+    BacktestResponseSchema,
+    TradeCreateSchema,
+    TradeResponseSchema,
+    TradeUpdateSchema,
+)
 from app.schemas.common import ApiResponse
 from app.services.trade_service import TradeService
 from app.services.chart_service import ChartService
@@ -31,6 +37,15 @@ from app.core.exceptions import AppException, NotFoundError, BusinessValidationE
 from app.core.logger import logger
 
 router = APIRouter(prefix="/trades", tags=["Trades"])
+backtest_router = APIRouter(prefix="/trade", tags=["Backtest"])
+
+
+_MOCK_STRATEGY_PROFILES = {
+    "RSI Oversold": {"trades": 48, "win_rate": 62.5, "base_roi_pct": 18.4, "dd_pct": 6.2, "pf": 1.85},
+    "MACD Crossover": {"trades": 36, "win_rate": 58.3, "base_roi_pct": 14.8, "dd_pct": 7.9, "pf": 1.64},
+    "EMA Golden Cross": {"trades": 24, "win_rate": 54.2, "base_roi_pct": 12.1, "dd_pct": 5.4, "pf": 1.52},
+    "Breakout + Volume": {"trades": 41, "win_rate": 65.9, "base_roi_pct": 22.6, "dd_pct": 8.1, "pf": 2.12},
+}
 
 
 async def fetch_and_generate_trade_chart(
@@ -234,3 +249,35 @@ async def delete_trade_entry(
     if not deleted:
         raise NotFoundError(f"معامله با شناسه {trade_id} یافت نشد.")
     return ApiResponse(success=True, message="معامله با موفقیت حذف شد.")
+
+
+@backtest_router.post("/backtest", response_model=BacktestResponseSchema)
+async def run_strategy_backtest(
+    payload: BacktestRequestSchema,
+    _current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Returns a mocked historical PnL summary for the requested strategy and risk parameters."""
+    # shortcut: mocked backtest metrics; replace with historical OHLCV simulation when engine is built
+    profile = _MOCK_STRATEGY_PROFILES.get(
+        payload.strategy,
+        {"trades": 32, "win_rate": 56.3, "base_roi_pct": 11.5, "dd_pct": 6.8, "pf": 1.48},
+    )
+    lev_factor = 1.0 + (payload.leverage - 1) * 0.12
+    net_profit_pct = round(profile["base_roi_pct"] * lev_factor, 2)
+    net_profit = round(payload.initial_capital * (net_profit_pct / 100.0), 2)
+    max_drawdown_pct = round(min(75.0, profile["dd_pct"] * (1.0 + (payload.leverage - 1) * 0.08)), 2)
+
+    return BacktestResponseSchema(
+        symbol=payload.symbol.strip().upper(),
+        timeframe=payload.timeframe.strip(),
+        strategy=payload.strategy.strip(),
+        initial_capital=round(payload.initial_capital, 2),
+        leverage=payload.leverage,
+        total_trades=profile["trades"],
+        win_rate=profile["win_rate"],
+        net_profit=net_profit,
+        net_profit_pct=net_profit_pct,
+        max_drawdown_pct=max_drawdown_pct,
+        profit_factor=profile["pf"],
+        is_mock=True,
+    )

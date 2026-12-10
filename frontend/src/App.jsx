@@ -202,6 +202,11 @@ const App = () => {
   const [loadingPortfolioDetail, setLoadingPortfolioDetail] = useState(false);
   const [isToolsDrawerOpen, setIsToolsDrawerOpen] = useState(false);
   const [superchartTimeframe, setSuperchartTimeframe] = useState('15m');
+  const [isDesktopLandscape, setIsDesktopLandscape] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    const finePointer = window.matchMedia?.('(pointer: fine)')?.matches ?? false;
+    return finePointer && window.innerWidth > window.innerHeight;
+  });
   const [isRegeneratingChart, setIsRegeneratingChart] = useState(false);
   const [channelTemplate, setChannelTemplate] = useState('');
   const [channelIdInput, setChannelIdInput] = useState('');
@@ -416,6 +421,25 @@ const App = () => {
     return () => {
       isMounted = false;
       api.setOnForbidden(null);
+    };
+  }, []);
+
+  // Track Desktop + Landscape (pointer: fine && width > height) for responsive shell constraints
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const pointerQuery = window.matchMedia?.('(pointer: fine)');
+    const updateDesktopLandscape = () => {
+      const fine = pointerQuery?.matches ?? false;
+      setIsDesktopLandscape(fine && window.innerWidth > window.innerHeight);
+    };
+    updateDesktopLandscape();
+    window.addEventListener('resize', updateDesktopLandscape);
+    window.addEventListener('orientationchange', updateDesktopLandscape);
+    pointerQuery?.addEventListener?.('change', updateDesktopLandscape);
+    return () => {
+      window.removeEventListener('resize', updateDesktopLandscape);
+      window.removeEventListener('orientationchange', updateDesktopLandscape);
+      pointerQuery?.removeEventListener?.('change', updateDesktopLandscape);
     };
   }, []);
 
@@ -1648,8 +1672,17 @@ const App = () => {
         }
       `}</style>
 
-      {/* Responsive App Shell: Full-height pinned dock on mobile & Telegram Desktop */}
-      <div style={{ paddingTop: 'calc(var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px))' }} className="w-full h-full max-w-full sm:max-w-xl md:max-w-3xl lg:max-w-4xl bg-gray-900 sm:border-x border-gray-800/80 shadow-2xl overflow-hidden flex flex-col relative">
+      {/* Responsive App Shell: Constrained mobile frame on desktop non-chart tabs, wide split terminal on desktop Superchart */}
+      <div
+        style={{ paddingTop: 'calc(var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px))' }}
+        className={`bg-gray-900 border-gray-800/80 shadow-2xl overflow-hidden flex flex-col relative transition-[max-width,width,height,border-radius] duration-200 ${
+          isDesktopLandscape
+            ? activeTab === 'superchart'
+              ? 'w-[min(1440px,96vw)] h-[min(94dvh,920px)] rounded-2xl border'
+              : 'w-[min(460px,92vw)] h-[min(94dvh,880px)] rounded-3xl border'
+            : 'w-full h-full max-w-full sm:max-w-xl md:max-w-3xl lg:max-w-4xl sm:border-x'
+        }`}
+      >
         {appBroadcast?.active && appBroadcast?.message && dismissedBroadcastId !== appBroadcast.id && (
           <div
             dir="rtl"
@@ -3426,6 +3459,7 @@ const App = () => {
             onOpenTokenCheckout={() => { setVipModalMode('tokens'); setIsVipModalOpen(true); }}
             onOpenResilience={() => setActiveTab('resilience')}
             onAddToPortfolio={addCoinToPortfolio}
+            isDesktopLandscape={isDesktopLandscape}
           />
         )}
 

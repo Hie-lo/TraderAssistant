@@ -1388,3 +1388,34 @@ async def test_portfolio_builder_crud_server_math_and_idor():
             await session.execute(delete(PortfolioTracker).where(PortfolioTracker.user_id.in_([uid_owner, uid_other])))
             await session.execute(delete(User).where(User.id.in_([uid_owner, uid_other])))
             await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_trade_backtest_placeholder():
+    headers = {"X-Telegram-Init-Data": "DEV_MOCK_USER"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.post(
+            "/api/v1/trade/backtest",
+            json={
+                "symbol": "btcusdt",
+                "timeframe": "1h",
+                "initialCapital": 1000,
+                "leverage": 10,
+                "strategy": "RSI Oversold",
+            },
+            headers=headers,
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["symbol"] == "BTCUSDT"
+        assert body["totalTrades"] == 48
+        assert body["winRate"] == 62.5
+        assert body["netProfit"] > 0
+        assert body["isMock"] is True
+
+        bad = await ac.post(
+            "/api/v1/trade/backtest",
+            json={"initialCapital": 1000, "leverage": 100, "strategy": "RSI Oversold"},
+            headers=headers,
+        )
+        assert bad.status_code == 422
