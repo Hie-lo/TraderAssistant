@@ -48,10 +48,24 @@ const DRAWING_TOOLS = [
 ];
 
 const BACKTEST_STRATEGIES = [
-  { id: 'RSI Oversold', label: 'RSI Oversold (اشباع فروش)' },
-  { id: 'MACD Crossover', label: 'MACD Crossover (تقاطع مکدی)' },
-  { id: 'EMA Golden Cross', label: 'EMA Golden Cross (تقاطع طلایی)' },
-  { id: 'Breakout + Volume', label: 'Breakout + Volume (شکست پرحجم)' },
+  { id: 'کراس‌اور میانگین‌های متحرک (EMA 9/21)', label: 'کراس‌اور میانگین‌های متحرک (EMA 9/21)' },
+  { id: 'تقاطع مکدی (MACD Crossover)', label: 'تقاطع مکدی (MACD Crossover)' },
+  { id: 'واگرایی صعودی/نزولی RSI', label: 'واگرایی صعودی/نزولی RSI' },
+  { id: 'اشباع خرید و فروش RSI (30/70)', label: 'اشباع خرید و فروش RSI (30/70)' },
+  { id: 'استراتژی شکست باند بولینگر (Bollinger Breakout)', label: 'استراتژی شکست باند بولینگر (Bollinger Breakout)' },
+  { id: 'بازگشت به میانگین باند بولینگر (Mean Reversion)', label: 'بازگشت به میانگین باند بولینگر (Mean Reversion)' },
+  { id: 'الگوی پوشای صعودی/نزولی (Engulfing)', label: 'الگوی پوشای صعودی/نزولی (Engulfing)' },
+  { id: 'الگوی پین‌بار و شدوی برگشتی (Pin Bar)', label: 'الگوی پین‌بار و شدوی برگشتی (Pin Bar)' },
+  { id: 'شکست خط روند با حجم بالا (Trendline + Volume)', label: 'شکست خط روند با حجم بالا (Trendline + Volume)' },
+  { id: 'استراتژی تقاطع طلایی و مرگ (SMA 50/200)', label: 'استراتژی تقاطع طلایی و مرگ (SMA 50/200)' },
+  { id: 'اسکلپ پولبک به EMA 20', label: 'اسکلپ پولبک به EMA 20' },
+  { id: 'شکست سقف و کف کانال قیمت (Donchian Breakout)', label: 'شکست سقف و کف کانال قیمت (Donchian Breakout)' },
+  { id: 'استراتژی اردربلاک و نقدینگی (Smart Money OB)', label: 'استراتژی اردربلاک و نقدینگی (Smart Money OB)' },
+  { id: 'شکست ساختار بازار و FVG (BOS + Fair Value Gap)', label: 'شکست ساختار بازار و FVG (BOS + Fair Value Gap)' },
+  { id: 'واگرایی مخفی روند (Hidden Divergence)', label: 'واگرایی مخفی روند (Hidden Divergence)' },
+  { id: 'فشردگی نوسان و انفجار قیمت (Bollinger Squeeze)', label: 'فشردگی نوسان و انفجار قیمت (Bollinger Squeeze)' },
+  { id: 'بریک‌اوت رنج آسیا و سشن لندن', label: 'بریک‌اوت رنج آسیا و سشن لندن' },
+  { id: 'استراتژی سه کندل هم‌جهت مومنتوم (3-Bar Momentum)', label: 'استراتژی سه کندل هم‌جهت مومنتوم (3-Bar Momentum)' },
 ];
 
 const hexToRgba = (hex, alpha = 0.16) => {
@@ -463,6 +477,7 @@ const SuperchartView = ({
   onSymbolChange,
   onTimeframeChange,
   backtestOpenNonce = 0,
+  onConsumeBacktestOpen,
 }) => {
   const wrapperRef = useRef(null);
   const containerRef = useRef(null);
@@ -564,8 +579,16 @@ const SuperchartView = ({
   useEffect(() => {
     if (backtestOpenNonce > 0) {
       setIsBacktestOpen(true);
+      onConsumeBacktestOpen?.();
     }
-  }, [backtestOpenNonce]);
+  }, [backtestOpenNonce, onConsumeBacktestOpen]);
+
+  // Ensure Backtest panel / bottom sheet strictly resets closed when navigating away (unmount)
+  useEffect(() => {
+    return () => {
+      setIsBacktestOpen(false);
+    };
+  }, []);
 
   const symbolRef = useRef(symbol);
   symbolRef.current = symbol;
@@ -2043,6 +2066,15 @@ const SuperchartView = ({
             className="hidden sm:inline-flex items-center px-2 py-1 rounded-lg bg-gray-900 border border-gray-800 text-[10px] font-medium text-gray-300"
           >
             {aiBalanceText}
+          </span>
+
+          <span
+            dir="rtl"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-gray-900 border border-amber-500/30 text-[10px] font-bold text-amber-300"
+            title={t('superchart.backtest.dailyQuota', { count: typeof dailyFreeBacktests === 'number' ? dailyFreeBacktests : 3 })}
+          >
+            <FlaskConical size={11} className="text-amber-400 shrink-0" />
+            <span>{t('superchart.backtestBalance', { count: typeof dailyFreeBacktests === 'number' ? dailyFreeBacktests : 3 })}</span>
           </span>
 
           <button

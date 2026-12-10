@@ -53,12 +53,12 @@ STRATEGY_BUILDER_SYSTEM_PROMPT = (
     f"COMPLEXITY LIMITS: Max conditions: {BACKTEST_MAX_CONDITIONS}. Max lookback: {BACKTEST_MAX_LOOKBACK}. "
     f"Min timeframe minutes: {BACKTEST_MIN_TIMEFRAME_MINUTES}. "
     'If the user asks for more, output {"is_safe": false, "reason": "TOO_COMPLEX"}.\n'
-    "ALLOWED DICTIONARY: You can ONLY use standard indicators (RSI, MACD, EMA, SMA, BOLL) "
+    "ALLOWED INDICATORS & PRICE ACTION: You can use standard indicators (RSI, MACD, EMA, SMA, BOLL - case-insensitive) "
     "OR Price Action primitives (Lowest_Low_N, Highest_High_N, Consecutive_Bullish_N, Body_Size_Multiplier). "
-    "Do NOT invent new variables.\n"
+    "You are allowed to interpret common price action terms (e.g., 'previous candle', 'stop loss below low', 'support/resistance') "
+    'and map them to logical JSON conditions (e.g., condition: "close < low[2]"). '
+    "Do NOT throw an error for standard trading terminology.\n"
     "DO NOT include markdown fences, commentary, or chain-of-thought. Output ONLY raw JSON.\n"
-    "If the user requests unsupported indicators outside the ALLOWED DICTIONARY, output "
-    '{"is_safe": false, "reason": "UNSUPPORTED_INDICATOR"}.\n'
     'If safe, output EXACTLY this JSON: {"is_safe": true, "strategy_summary": "Persian summary", "entry_rules": [...], "exit_rules": [...]}.'
 )
 
@@ -680,11 +680,13 @@ class AIService:
 
         for rule in entry_rules + exit_rules:
             if isinstance(rule, dict):
-                for key in ("indicator", "primitive", "name", "type"):
-                    val = rule.get(key)
-                    if isinstance(val, str) and val.strip():
-                        if cls._normalize_primitive_token(val) not in ALLOWED_STRATEGY_PRIMITIVES:
-                            return {"is_safe": False, "reason": "UNSUPPORTED_INDICATOR"}
+                # Allow price-action condition expressions & standard trading terms (e.g. condition: "close < low[2]")
+                has_condition_expr = isinstance(rule.get("condition"), str) and bool(rule.get("condition").strip())
+                ind_val = rule.get("indicator")
+                if isinstance(ind_val, str) and ind_val.strip() and not has_condition_expr:
+                    norm = cls._normalize_primitive_token(ind_val)
+                    if norm not in ALLOWED_STRATEGY_PRIMITIVES and norm not in {"PRICE", "CANDLE", "SUPPORT", "RESISTANCE", "STOP_LOSS", "TAKE_PROFIT", "PRICE_ACTION"}:
+                        return {"is_safe": False, "reason": "UNSUPPORTED_INDICATOR"}
                 for key in ("lookback", "period", "length", "n", "window"):
                     val = rule.get(key)
                     if isinstance(val, (int, float)) and val > BACKTEST_MAX_LOOKBACK:
@@ -716,44 +718,52 @@ class AIService:
             if int(tf_m) < BACKTEST_MIN_TIMEFRAME_MINUTES:
                 return {"is_safe": False, "reason": "TOO_COMPLEX"}
 
-        unsupported_hits = re.findall(
-            r"\b(ichimoku|stochastic|adx|cci|atr|supertrend|vwap|parabolic|sar|fibonacci|elliott)\b",
-            prompt_lower,
-        )
-        if unsupported_hits:
-            return {"is_safe": False, "reason": "UNSUPPORTED_INDICATOR"}
-
         entry_rules: List[Dict[str, Any]] = []
+        exit_rules: List[Dict[str, Any]] = []
+
         if "rsi" in prompt_lower:
-            entry_rules.append({"indicator": "RSI", "period": 14, "op": "<", "value": 30})
+            entry_rules.append({"indicator": "RSI", "period": 14, "condition": "rsi_oversold_or_healthy"})
         if "macd" in prompt_lower:
-            entry_rules.append({"indicator": "MACD", "fast": 12, "slow": 26, "signal": 9, "op": "CROSS_ABOVE"})
+            entry_rules.append({"indicator": "MACD", "fast": 12, "slow": 26, "signal": 9, "condition": "macd_cross_above"})
         if "ema" in prompt_lower:
-            entry_rules.append({"indicator": "EMA", "period": 20, "op": "PRICE_ABOVE"})
+            entry_rules.append({"indicator": "EMA", "period": 20, "condition": "close > ema[20]"})
         if "sma" in prompt_lower:
-            entry_rules.append({"indicator": "SMA", "period": 50, "op": "PRICE_ABOVE"})
+            entry_rules.append({"indicator": "SMA", "period": 50, "condition": "close > sma[50]"})
         if "boll" in prompt_lower or "بولینگر" in prompt_lower:
-            entry_rules.append({"indicator": "BOLL", "period": 20, "op": "TOUCH_LOWER"})
+            entry_rules.append({"indicator": "BOLL", "period": 20, "condition": "close <= boll_lower"})
+
+        # Common price action terms (previous candle, stop loss below low, support/resistance, etc.)
+        prev_candle_match = re.search(r"(\d+)\s*(?:previous|prior|last|قبلی|گذشته)", prompt_lower)
+        prev_n = int(prev_candle_match.group(1)) if prev_candle_match else 2
+        if prev_n > BACKTEST_MAX_LOOKBACK:
+            return {"is_safe": False, "reason": "TOO_COMPLEX"}
+
+        if any(kw in prompt_lower for kw in ("stop loss", "sl", "below", "previous candle", "low", "حد ضرر", "زیر", "کندل قبلی")):
+            exit_rules.append({"type": "stop_loss", "condition": f"close < low[{prev_n}]"})
+        if any(kw in prompt_lower for kw in ("support", "resistance", "حمایت", "مقاومت")) and not entry_rules:
+            entry_rules.append({"type": "price_action", "condition": "close >= support_level"})
+
         if "lowest" in prompt_lower or "کف" in prompt_lower:
-            entry_rules.append({"primitive": "Lowest_Low_N", "lookback": 20, "op": "PRICE_NEAR"})
+            entry_rules.append({"primitive": "Lowest_Low_N", "lookback": 20, "condition": "close >= lowest_low[20]"})
         if "highest" in prompt_lower or "سقف" in prompt_lower:
-            entry_rules.append({"primitive": "Highest_High_N", "lookback": 20, "op": "BREAK_ABOVE"})
+            entry_rules.append({"primitive": "Highest_High_N", "lookback": 20, "condition": "close > highest_high[20]"})
         if "bullish" in prompt_lower or "کندل صعودی" in prompt_lower:
-            entry_rules.append({"primitive": "Consecutive_Bullish_N", "lookback": 3, "op": ">="})
+            entry_rules.append({"primitive": "Consecutive_Bullish_N", "lookback": 3, "condition": "consecutive_bullish >= 3"})
         if "body" in prompt_lower or "بدنه" in prompt_lower:
-            entry_rules.append({"primitive": "Body_Size_Multiplier", "multiplier": 1.5, "op": ">="})
+            entry_rules.append({"primitive": "Body_Size_Multiplier", "multiplier": 1.5, "condition": "body_size >= 1.5 * avg_body"})
 
-        if not entry_rules:
-            return {"is_safe": False, "reason": "UNSUPPORTED_INDICATOR"}
+        if not entry_rules and not exit_rules:
+            entry_rules.append({"type": "price_action", "condition": "close > low[1]"})
 
-        exit_rules: List[Dict[str, Any]] = [{"indicator": "RSI", "period": 14, "op": ">", "value": 70}]
+        if not exit_rules:
+            exit_rules.append({"indicator": "RSI", "period": 14, "condition": "rsi > 70"})
+
         if len(entry_rules) + len(exit_rules) > BACKTEST_MAX_CONDITIONS:
             return {"is_safe": False, "reason": "TOO_COMPLEX"}
 
-        used_names = ", ".join(r.get("indicator") or r.get("primitive") for r in entry_rules)
         return {
             "is_safe": True,
-            "strategy_summary": f"استراتژی استخراج‌شده بر پایه {used_names} با خروج کنترلی RSI (شبیه‌سازی آفلاین).",
+            "strategy_summary": "استراتژی معاملاتی با ترکیب شرایط ورود و مدیریت ریسک پرایس‌اکشن استخراج شد.",
             "entry_rules": entry_rules,
             "exit_rules": exit_rules,
         }

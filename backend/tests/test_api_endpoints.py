@@ -1476,10 +1476,15 @@ async def test_nlp_strategy_builder_and_auto_ban():
             tos_res = await ac.post("/api/v1/users/accept-tos")
             assert tos_res.status_code == 200
 
-            # 1. Valid strategy build (consumes 1 daily free AI token: 3 -> 2)
+            # Verify GET /api/v1/auth/me exposes dailyFreeBacktests
+            me_res = await ac.get("/api/v1/auth/me")
+            assert me_res.status_code == 200
+            assert me_res.json()["dailyFreeBacktests"] == 3
+
+            # 1. Valid strategy build with natural price action terminology (consumes 1 daily free AI token: 3 -> 2)
             ok_res = await ac.post(
                 "/api/v1/trade/strategy/build",
-                json={"userPrompt": "Buy when RSI is below 30 and price touches Lowest_Low_20"},
+                json={"userPrompt": "RSI in good position, stop loss below 2 previous candles"},
             )
             assert ok_res.status_code == 200
             ok_body = ok_res.json()

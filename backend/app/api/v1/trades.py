@@ -283,10 +283,16 @@ async def run_strategy_backtest(
         async with _backtest_semaphore:
             # shortcut: mocked backtest metrics; replace with historical OHLCV simulation when engine is built
             await asyncio.sleep(0.05)
-            profile = _MOCK_STRATEGY_PROFILES.get(
-                payload.strategy,
-                {"trades": 32, "win_rate": 56.3, "base_roi_pct": 11.5, "dd_pct": 6.8, "pf": 1.48},
-            )
+            profile = _MOCK_STRATEGY_PROFILES.get(payload.strategy)
+            if profile is None:
+                seed = sum(ord(ch) for ch in payload.strategy)
+                profile = {
+                    "trades": 22 + (seed % 35),
+                    "win_rate": round(51.0 + (seed % 18) + 0.4, 1),
+                    "base_roi_pct": round(9.5 + (seed % 16) + 0.3, 1),
+                    "dd_pct": round(4.5 + (seed % 6) + 0.2, 1),
+                    "pf": round(1.38 + ((seed % 9) * 0.11), 2),
+                }
             lev_factor = 1.0 + (payload.leverage - 1) * 0.12
             net_profit_pct = round(profile["base_roi_pct"] * lev_factor, 2)
             net_profit = round(payload.initial_capital * (net_profit_pct / 100.0), 2)
@@ -375,15 +381,12 @@ async def build_nlp_strategy(
         if reason == "UNSUPPORTED_INDICATOR":
             raise HTTPException(
                 status_code=400,
-                detail="اندیکاتور درخواستی خارج از دیکشنری مجاز است (مجاز: RSI, MACD, EMA, SMA, BOLL و پرایس‌اکشن پایه).",
+                detail="توضیحات استراتژی شما قابل پردازش نبود. لطفاً آن را با عبارات ساده‌تر و استانداردتر بیان کنید.",
             )
 
         raise HTTPException(
             status_code=400,
-            detail=(
-                f"استراتژی بیش از حد پیچیده است (حداکثر {BACKTEST_MAX_CONDITIONS} شرط و بازه {BACKTEST_MAX_LOOKBACK} کندل، حداقل تایم‌فریم 1h). "
-                "لطفاً توضیحات را ساده‌تر کنید."
-            ),
+            detail="استراتژی شما بسیار پیچیده است. لطفاً آن را ساده‌تر بیان کنید.",
         )
 
     return StrategyBuildResponseSchema(

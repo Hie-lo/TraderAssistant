@@ -411,6 +411,8 @@ export const api = {
 
   getBootstrap: () => request("/api/v1/bootstrap"),
 
+  getMe: () => request("/api/v1/auth/me"),
+
   acceptTos: () => request("/api/v1/users/accept-tos", { method: "POST" }),
 
   getPairs: (signal = null) => request("/api/v1/pairs", signal ? { signal } : {}),

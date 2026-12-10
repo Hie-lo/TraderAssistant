@@ -25,6 +25,9 @@ class UserProfileSchema(CamelModel):
     tos_accepted_at: Optional[str] = None
 
 
+UserSchema = UserProfileSchema
+
+
 class ConfigPairSchema(CamelModel):
     """Pair definition for UI selection."""
     symbol: str
