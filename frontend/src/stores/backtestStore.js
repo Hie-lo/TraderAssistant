@@ -9,6 +9,8 @@ const initialState = {
   lastParams: null,
   dailyFreeBacktests: null,
   completionToast: null,
+  customStrategy: null,
+  strategyFailCount: 0,
 };
 
 let state = { ...initialState };
@@ -53,6 +55,22 @@ export const backtestStore = {
   clearError: () => {
     if (state.error) {
       setState({ error: null });
+    }
+  },
+
+  setCustomStrategy: (strategy) => {
+    if (strategy && strategy.isSafe) {
+      setState({ customStrategy: strategy, strategyFailCount: 0 });
+    }
+  },
+
+  incrementStrategyFailCount: () => {
+    setState((prev) => ({ strategyFailCount: (prev.strategyFailCount || 0) + 1 }));
+  },
+
+  resetStrategyFailCount: () => {
+    if (state.strategyFailCount !== 0) {
+      setState({ strategyFailCount: 0 });
     }
   },
 
@@ -126,6 +144,9 @@ export const useBacktestStore = () => {
     setDailyFreeBacktests: backtestStore.setDailyFreeBacktests,
     dismissCompletionToast: backtestStore.dismissCompletionToast,
     clearError: backtestStore.clearError,
+    setCustomStrategy: backtestStore.setCustomStrategy,
+    incrementStrategyFailCount: backtestStore.incrementStrategyFailCount,
+    resetStrategyFailCount: backtestStore.resetStrategyFailCount,
     reset: backtestStore.reset,
   };
 };

@@ -23,6 +23,9 @@ from app.repositories.user_repo import UserRepository
 from app.schemas.trade_schema import (
     BacktestRequestSchema,
     BacktestResponseSchema,
+    StrategyBuildRequestSchema,
+    StrategyBuildResponseSchema,
+    StrategySupportRequestSchema,
     TradeCreateSchema,
     TradeResponseSchema,
     TradeUpdateSchema,
@@ -310,3 +313,127 @@ async def run_strategy_backtest(
         daily_free_backtests=updated_remaining,
         is_mock=True,
     )
+
+
+@backtest_router.post("/strategy/build", response_model=StrategyBuildResponseSchema)
+async def build_nlp_strategy(
+    payload: StrategyBuildRequestSchema,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Secure NLP-to-Strategy parser with unified AI token deduction, complexity guard, and auto-ban."""
+    from app.api.v1.ai import (
+        _charge_ai_quota,
+        _ensure_and_lock_user,
+        _refund_ai_quota,
+        _token_balance_payload,
+        sync_user_daily_tokens,
+    )
+    from app.core.access_control import AccessControl
+    from app.core.exceptions import AccountRestrictedError
+    from app.core.quant_config import BACKTEST_MAX_CONDITIONS, BACKTEST_MAX_LOOKBACK
+    from app.repositories.system_repo import SystemRepository
+    from app.services.ai_service import AIService
+
+    await resolve_authoritative_role(current_user, db)
+    repo, db_user = await _ensure_and_lock_user(db, current_user)
+    await sync_user_daily_tokens(db, db_user)
+
+    charge_mode = await _charge_ai_quota(db, db_user)
+
+    try:
+        parsed = await AIService.build_strategy_from_nlp(payload.user_prompt)
+    except Exception as exc:
+        logger.error(f"NLP strategy builder failed: {exc}", exc_info=True)
+        await _refund_ai_quota(db, repo, current_user.id, charge_mode)
+        raise
+
+    if not parsed.get("is_safe"):
+        reason = parsed.get("reason")
+        if reason == "SECURITY_VIOLATION":
+            locked_user = await repo.get_by_id_for_update(current_user.id)
+            if locked_user is not None:
+                locked_user.is_restricted = True
+                locked_user.status = "BANNED"
+                locked_user.ban_reason = "SECURITY_VIOLATION: Prompt/Code Injection detected"
+                await db.commit()
+                AccessControl.set_user_restriction(
+                    user_id=locked_user.id,
+                    status=locked_user.status,
+                    ban_reason=locked_user.ban_reason,
+                    role=locked_user.role,
+                    is_restricted=True,
+                )
+            await SystemRepository(db).add_audit_log(
+                admin_id=0,
+                action="SECURITY_AUTO_BAN",
+                target_id=str(current_user.id),
+                details={"reason": "SECURITY_VIOLATION", "prompt_preview": payload.user_prompt[:160]},
+            )
+            raise AccountRestrictedError()
+
+        if reason == "UNSUPPORTED_INDICATOR":
+            raise HTTPException(
+                status_code=400,
+                detail="اندیکاتور درخواستی خارج از دیکشنری مجاز است (مجاز: RSI, MACD, EMA, SMA, BOLL و پرایس‌اکشن پایه).",
+            )
+
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"استراتژی بیش از حد پیچیده است (حداکثر {BACKTEST_MAX_CONDITIONS} شرط و بازه {BACKTEST_MAX_LOOKBACK} کندل، حداقل تایم‌فریم 1h). "
+                "لطفاً توضیحات را ساده‌تر کنید."
+            ),
+        )
+
+    return StrategyBuildResponseSchema(
+        is_safe=True,
+        strategy_summary=parsed["strategy_summary"],
+        entry_rules=parsed["entry_rules"],
+        exit_rules=parsed["exit_rules"],
+        **_token_balance_payload(db_user),
+    )
+
+
+@backtest_router.post("/strategy/support", response_model=ApiResponse)
+async def send_strategy_to_support(
+    payload: StrategySupportRequestSchema,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Forwards a user's strategy description directly to Admin's Telegram ID after repeated AI failures."""
+    import httpx
+    from app.core.config import settings
+    from app.core.logger import TelegramLogNotifier
+
+    text_msg = (
+        f"📩 درخواست ساخت استراتژی از کاربر\n"
+        f"• شناسه کاربر: {current_user.id} (@{current_user.username or '-'})\n"
+        f"• نماد/تایم‌فریم: {payload.symbol} ({payload.timeframe})\n"
+        f"• تعداد خطا: {payload.fail_count}\n"
+        f"• متن استراتژی:\n{payload.user_prompt}"
+    )
+
+    bot_token = (settings.BOT_TOKEN or "").strip()
+    admin_ids = list(settings.SUPER_ADMIN_IDS or [])
+    delivered = False
+    if bot_token and "Placeholder" not in bot_token and admin_ids:
+        url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                for admin_id in admin_ids:
+                    resp = await client.post(url, json={"chat_id": int(admin_id), "text": text_msg})
+                    if resp.status_code == 200:
+                        delivered = True
+        except Exception as exc:
+            logger.warning(f"Failed sending strategy support message to admin bot chat: {exc}")
+
+    if not delivered:
+        await TelegramLogNotifier.notify_admin_channel(
+            trace_id="STRATEGY_SUPPORT",
+            section="NLP STRATEGY SUPPORT",
+            exc=Exception("User requested manual strategy support"),
+            user_info=f"User {current_user.id}",
+            extra_info=text_msg,
+        )
+
+    return ApiResponse(success=True, message="توضیحات استراتژی شما با موفقیت برای پشتیبانی (ادمین) ارسال شد.")

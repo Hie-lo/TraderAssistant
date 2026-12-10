@@ -1,4 +1,4 @@
-from typing import Optional, Any
+from typing import Optional, Any, List
 from decimal import Decimal, InvalidOperation
 from pydantic import Field, field_validator
 from app.schemas.common import CamelModel
@@ -136,3 +136,33 @@ class BacktestResponseSchema(CamelModel):
     profit_factor: float
     daily_free_backtests: int = 3
     is_mock: bool = True
+
+
+class StrategyBuildRequestSchema(CamelModel):
+    """Input payload for NLP-to-Strategy Builder."""
+
+    user_prompt: str = Field(..., min_length=3, max_length=1000)
+
+
+class StrategyBuildResponseSchema(CamelModel):
+    """Validated JSON strategy schema + remaining AI quota returned to frontend."""
+
+    is_safe: bool = True
+    strategy_summary: str
+    entry_rules: List[Any]
+    exit_rules: List[Any]
+    daily_free_ai_tokens: int
+    premium_ai_tokens: int
+    ai_free_uses_today: int
+    ai_daily_free_limit: int
+    ai_free_remaining_today: int
+    ai_tokens: int
+
+
+class StrategySupportRequestSchema(CamelModel):
+    """Fallback support payload sent to Admin Telegram ID after 3 failed NLP builds."""
+
+    user_prompt: str = Field(..., min_length=3, max_length=1500)
+    symbol: str = Field(default="BTCUSDT", max_length=24)
+    timeframe: str = Field(default="1h", max_length=8)
+    fail_count: int = Field(default=3, ge=1, le=50)

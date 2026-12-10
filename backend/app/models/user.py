@@ -16,6 +16,7 @@ class User(Base):
     first_name: Mapped[str] = mapped_column(String(128), nullable=False)
     role: Mapped[str] = mapped_column(String(16), default="USER", nullable=False)  # 'USER', 'VIP', 'ADMIN'
     status: Mapped[str] = mapped_column(String(16), default="ACTIVE", nullable=False)  # 'ACTIVE', 'RESTRICTED', 'TEMP_BANNED', 'BANNED'
+    is_restricted: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     banned_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     ban_reason: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
     default_balance: Mapped[Decimal] = mapped_column(Numeric(18, 2), default=Decimal("1000.00"), nullable=False)

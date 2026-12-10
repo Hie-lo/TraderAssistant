@@ -4,11 +4,33 @@ from typing import Optional, Any, Dict
 class AppException(Exception):
     """Base application exception."""
 
-    def __init__(self, message: str = "Internal application error", status_code: int = 500, details: Optional[Dict[str, Any]] = None):
+    def __init__(
+        self,
+        message: str = "Internal application error",
+        status_code: int = 500,
+        details: Optional[Dict[str, Any]] = None,
+        code: Optional[str] = None,
+    ):
         super().__init__(message)
         self.message = message
         self.status_code = status_code
         self.details = details or {}
+        self.code = code
+
+
+class AccountRestrictedError(AppException):
+    """Raised when user.is_restricted is True (e.g. prompt/code injection auto-ban)."""
+
+    def __init__(
+        self,
+        message: str = "حساب کاربری شما مسدود شده است. در صورت بروز اشتباه با پشتیبانی تماس بگیرید.",
+    ):
+        super().__init__(
+            message=message,
+            status_code=403,
+            details={"code": "ACCOUNT_RESTRICTED"},
+            code="ACCOUNT_RESTRICTED",
+        )
 
 
 class AuthenticationError(AppException):

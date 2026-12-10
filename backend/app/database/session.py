@@ -58,6 +58,7 @@ async def ensure_schema_columns(conn: AsyncConnection) -> None:
             await conn.execute(text("UPDATE users SET premium_ai_tokens = COALESCE(ai_tokens, 0) WHERE premium_ai_tokens = 0 AND COALESCE(ai_tokens, 0) > 0"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_free_token_reset DATE NOT NULL DEFAULT CURRENT_DATE"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS has_accepted_tos BOOLEAN NOT NULL DEFAULT FALSE"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_restricted BOOLEAN NOT NULL DEFAULT FALSE"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS tos_accepted_at TIMESTAMPTZ"))
         await conn.execute(text("ALTER TABLE payments ADD COLUMN IF NOT EXISTS payment_type VARCHAR(32) NOT NULL DEFAULT 'VIP_SUBSCRIPTION'"))
         await conn.execute(text("ALTER TABLE payments ADD COLUMN IF NOT EXISTS token_amount INTEGER NOT NULL DEFAULT 0"))
@@ -106,6 +107,8 @@ async def ensure_schema_columns(conn: AsyncConnection) -> None:
                 await conn.execute(text("UPDATE users SET last_free_token_reset = CURRENT_DATE WHERE last_free_token_reset IS NULL"))
             if "has_accepted_tos" not in col_names:
                 await conn.execute(text("ALTER TABLE users ADD COLUMN has_accepted_tos BOOLEAN NOT NULL DEFAULT 0"))
+            if "is_restricted" not in col_names:
+                await conn.execute(text("ALTER TABLE users ADD COLUMN is_restricted BOOLEAN NOT NULL DEFAULT 0"))
             if "tos_accepted_at" not in col_names:
                 await conn.execute(text("ALTER TABLE users ADD COLUMN tos_accepted_at DATETIME"))
         pay_cols = (await conn.execute(text("PRAGMA table_info(payments)"))).fetchall()

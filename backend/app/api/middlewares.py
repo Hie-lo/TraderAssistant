@@ -24,13 +24,16 @@ class GlobalErrorCatcherMiddleware(BaseHTTPMiddleware):
             return response
         except AppException as app_exc:
             # Domain-specific known application error
+            payload = {
+                "success": False,
+                "detail": app_exc.message,
+                "details": app_exc.details,
+            }
+            if getattr(app_exc, "code", None):
+                payload["code"] = app_exc.code
             return JSONResponse(
                 status_code=app_exc.status_code,
-                content={
-                    "success": False,
-                    "detail": app_exc.message,
-                    "details": app_exc.details
-                }
+                content=payload,
             )
         except Exception as exc:
             # Unhandled internal server error

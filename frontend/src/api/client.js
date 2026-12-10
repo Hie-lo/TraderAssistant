@@ -10,7 +10,9 @@ let tokenExpiresAt = 0;
 let tokenRequestPromise = null;
 let forbiddenHandler = null;
 let unauthorizedHandler = null;
+let restrictedHandler = null;
 let isSessionExpired = false;
+let isAccountRestricted = false;
 let hasHandledSessionExpired = false;
 let marketSymbolsCache = null;
 let marketSymbolsPromise = null;
@@ -184,7 +186,31 @@ const handleSessionExpired = (detail = t("errors.sessionExpired")) => {
   return createSessionExpiredError(detail || message);
 };
 
+const createAccountRestrictedError = (detail) => {
+  const err = new Error(detail || t("errors.accountRestrictedMessage"));
+  err.status = 403;
+  err.code = "ACCOUNT_RESTRICTED";
+  return err;
+};
+
+const handleAccountRestricted = (detail) => {
+  isAccountRestricted = true;
+  clearSessionToken();
+  const message = detail || t("errors.accountRestrictedMessage");
+  if (typeof restrictedHandler === "function") {
+    try {
+      restrictedHandler(message);
+    } catch (e) {
+      // Ignore UI callback errors
+    }
+  }
+  return createAccountRestrictedError(message);
+};
+
 const ensureAccessToken = async (forceRefresh = false) => {
+  if (isAccountRestricted) {
+    throw createAccountRestrictedError();
+  }
   // Circuit breaker: halt all further backend auth calls once initData fails with 401
   if (isSessionExpired) {
     throw createSessionExpiredError();
@@ -208,17 +234,23 @@ const ensureAccessToken = async (forceRefresh = false) => {
     });
     if (!res.ok) {
       let detail = t("errors.authError", { status: res.status });
+      let errCode = null;
       try {
         const errJson = await res.json();
         detail = errJson.detail || errJson.message || detail;
+        errCode = errJson.code || errJson.details?.code || null;
       } catch (e) {
         // Non-JSON response
       }
       if (res.status === 401) {
         throw handleSessionExpired(detail);
       }
+      if (errCode === "ACCOUNT_RESTRICTED") {
+        throw handleAccountRestricted(detail);
+      }
       const err = new Error(detail);
       err.status = res.status;
+      if (errCode) err.code = errCode;
       throw err;
     }
     const authData = await res.json();
@@ -276,18 +308,20 @@ const compressImageForUpload = async (file, maxDimension = 1600, maxDirectBytes 
   }
 };
 
-const extractErrorDetail = async (response) => {
+const extractErrorPayload = async (response) => {
   if (response.status === 413) {
-    return t("errors.payloadTooLarge");
+    return { detail: t("errors.payloadTooLarge"), code: null };
   }
   let errorDetail = t("errors.serverError", { status: response.status });
+  let errorCode = null;
   try {
     const errJson = await response.json();
     errorDetail = errJson.detail || errJson.message || errorDetail;
+    errorCode = errJson.code || errJson.details?.code || null;
   } catch (e) {
     // Non-JSON response
   }
-  return errorDetail;
+  return { detail: errorDetail, code: errorCode };
 };
 
 const interceptResponse = async (response, endpoint, hasRetriedAuth, retryFn) => {
@@ -297,17 +331,21 @@ const interceptResponse = async (response, endpoint, hasRetriedAuth, retryFn) =>
       await ensureAccessToken(true);
       return { retried: true, value: await retryFn() };
     }
-    const errorDetail = await extractErrorDetail(response);
+    const { detail: errorDetail } = await extractErrorPayload(response);
     throw handleSessionExpired(errorDetail);
   }
 
   if (!response.ok) {
-    const errorDetail = await extractErrorDetail(response);
+    const { detail: errorDetail, code: errorCode } = await extractErrorPayload(response);
+    if (errorCode === "ACCOUNT_RESTRICTED") {
+      throw handleAccountRestricted(errorDetail);
+    }
     if (response.status === 403 && typeof forbiddenHandler === "function") {
       forbiddenHandler(endpoint, errorDetail);
     }
     const err = new Error(errorDetail);
     err.status = response.status;
+    if (errorCode) err.code = errorCode;
     throw err;
   }
 
@@ -344,6 +382,10 @@ export const api = {
 
   setOnUnauthorized: (handler) => {
     unauthorizedHandler = typeof handler === "function" ? handler : null;
+  },
+
+  setOnRestricted: (handler) => {
+    restrictedHandler = typeof handler === "function" ? handler : null;
   },
 
   isSessionExpired: () => isSessionExpired,
@@ -609,6 +651,18 @@ export const api = {
 
   runBacktest: (payload) =>
     request("/api/v1/trade/backtest", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  buildStrategy: (payload) =>
+    request("/api/v1/trade/strategy/build", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  sendStrategySupport: (payload) =>
+    request("/api/v1/trade/strategy/support", {
       method: "POST",
       body: JSON.stringify(payload),
     }),

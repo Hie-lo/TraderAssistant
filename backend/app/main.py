@@ -234,9 +234,12 @@ app.state.global_resilience_data = ResilienceService.empty_snapshot()
 
 @app.exception_handler(AppException)
 async def app_exception_handler(request: Request, exc: AppException):
+    payload = {"success": False, "detail": exc.message, "details": exc.details}
+    if getattr(exc, "code", None):
+        payload["code"] = exc.code
     return JSONResponse(
         status_code=exc.status_code,
-        content={"success": False, "detail": exc.message, "details": exc.details},
+        content=payload,
     )
 
 

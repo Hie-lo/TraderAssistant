@@ -533,6 +533,11 @@ const SuperchartView = ({
   const [btLeverage, setBtLeverage] = useState(10);
   const [btStrategy, setBtStrategy] = useState(BACKTEST_STRATEGIES[0].id);
   const [btLocalError, setBtLocalError] = useState(null);
+  const [strategyPrompt, setStrategyPrompt] = useState('');
+  const [isBuildingStrategy, setIsBuildingStrategy] = useState(false);
+  const [strategyBuildError, setStrategyBuildError] = useState(null);
+  const [isSendingSupport, setIsSendingSupport] = useState(false);
+  const [supportSent, setSupportSent] = useState(false);
   const aiToastTimerRef = useRef(null);
 
   const {
@@ -540,9 +545,21 @@ const SuperchartView = ({
     result: btResult,
     error: btStoreError,
     dailyFreeBacktests,
+    customStrategy,
+    strategyFailCount,
     runBacktest: runGlobalBacktest,
     clearError: clearBacktestStoreError,
+    setCustomStrategy,
+    incrementStrategyFailCount,
+    resetStrategyFailCount,
   } = useBacktestStore();
+
+  // Isolated ref preserving the last valid AI strategy JSON across failed refinements
+  const lastValidStrategyRef = useRef(customStrategy);
+  if (customStrategy && customStrategy.isSafe) {
+    lastValidStrategyRef.current = customStrategy;
+  }
+  const preservedStrategy = customStrategy || lastValidStrategyRef.current;
 
   useEffect(() => {
     if (backtestOpenNonce > 0) {
@@ -1387,8 +1404,63 @@ const SuperchartView = ({
       timeframe,
       initialCapital: cap,
       leverage: Math.min(50, Math.max(1, Number(btLeverage) || 1)),
-      strategy: btStrategy,
+      strategy: preservedStrategy?.strategySummary ? `NLP: ${btStrategy}` : btStrategy,
     });
+  };
+
+  const handleBuildCustomStrategy = async () => {
+    const cleanPrompt = strategyPrompt.trim();
+    if (cleanPrompt.length < 3) {
+      setStrategyBuildError(t('superchart.backtest.emptyPromptError'));
+      return;
+    }
+    setStrategyBuildError(null);
+    setSupportSent(false);
+    setIsBuildingStrategy(true);
+    try {
+      const res = await api.buildStrategy({ userPrompt: cleanPrompt });
+      if (typeof res?.aiFreeUsesToday === 'number' || typeof res?.aiTokens === 'number') {
+        const nextUsed = Number(res.aiFreeUsesToday ?? aiFreeUsesToday);
+        const nextLimit = Number(res.aiDailyFreeLimit ?? aiDailyFreeLimit);
+        const nextTokens = Number(res.aiTokens ?? aiTokens);
+        setAiFreeUsesToday(nextUsed);
+        setAiDailyFreeLimit(nextLimit);
+        setAiTokens(nextTokens);
+        onAiBalanceChange?.(nextUsed, nextTokens, nextLimit);
+      }
+      if (res?.isSafe) {
+        lastValidStrategyRef.current = res;
+        setCustomStrategy(res);
+        resetStrategyFailCount();
+      }
+    } catch (err) {
+      // Draft preservation: NEVER clear lastValidStrategyRef / customStrategy on failure
+      setStrategyBuildError(err?.message || t('superchart.analyzeError'));
+      if (err?.code !== 'ACCOUNT_RESTRICTED') {
+        incrementStrategyFailCount();
+      }
+    } finally {
+      setIsBuildingStrategy(false);
+    }
+  };
+
+  const handleSendStrategySupport = async () => {
+    const cleanPrompt = strategyPrompt.trim();
+    if (!cleanPrompt || isSendingSupport) return;
+    setIsSendingSupport(true);
+    try {
+      await api.sendStrategySupport({
+        userPrompt: cleanPrompt,
+        symbol,
+        timeframe,
+        failCount: Math.max(3, strategyFailCount),
+      });
+      setSupportSent(true);
+    } catch (err) {
+      setStrategyBuildError(err?.message || t('superchart.analyzeError'));
+    } finally {
+      setIsSendingSupport(false);
+    }
   };
 
   const handleAnalyzeWithAi = async () => {
@@ -1694,6 +1766,104 @@ const SuperchartView = ({
                 </option>
               ))}
             </select>
+          </div>
+
+          {/* NLP-to-Strategy Builder (with Draft Preservation & 3-Strike Fallback) */}
+          <div className="p-3 rounded-2xl bg-gray-900/70 border border-violet-500/30 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-extrabold text-violet-300 flex items-center gap-1.5">
+                <Brain size={13} />
+                {t('superchart.backtest.nlpTitle')}
+              </span>
+              {strategyFailCount > 0 && strategyFailCount < 3 && (
+                <span className="text-[9px] px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 font-mono">
+                  {strategyFailCount}/3
+                </span>
+              )}
+            </div>
+
+            <textarea
+              rows={3}
+              value={strategyPrompt}
+              onChange={(e) => {
+                setStrategyPrompt(e.target.value);
+                if (supportSent) setSupportSent(false);
+              }}
+              placeholder={t('superchart.backtest.nlpPlaceholder')}
+              className="w-full px-2.5 py-2 rounded-xl bg-gray-950/90 border border-gray-700/80 focus:border-violet-400 outline-none text-[11px] text-gray-100 leading-relaxed resize-none"
+            />
+
+            <button
+              type="button"
+              disabled={isBuildingStrategy}
+              onClick={handleBuildCustomStrategy}
+              className="w-full py-2 rounded-xl bg-gradient-to-r from-violet-600/90 to-indigo-600/90 hover:brightness-110 disabled:opacity-60 text-white text-[11px] font-extrabold flex items-center justify-center gap-1.5 transition-all"
+            >
+              {isBuildingStrategy ? <Loader2 size={13} className="animate-spin" /> : <Brain size={13} />}
+              <span>
+                {isBuildingStrategy
+                  ? t('superchart.backtest.buildingButton')
+                  : t('superchart.backtest.buildButton')}
+              </span>
+            </button>
+
+            {strategyBuildError && (
+              <div className="px-2.5 py-2 rounded-xl bg-rose-500/15 border border-rose-500/40 text-[10px] text-rose-200 leading-relaxed space-y-1">
+                <div className="font-bold">{strategyBuildError}</div>
+                {preservedStrategy && (
+                  <div className="text-amber-300 font-semibold">
+                    • {t('superchart.backtest.draftPreservedBadge')}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 3-Strike Fallback: Contact Admin Support */}
+            {strategyFailCount >= 3 && (
+              <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-400/40 space-y-2">
+                <p className="text-[10px] text-amber-200 leading-relaxed font-semibold">
+                  {t('superchart.backtest.supportFallbackHint')}
+                </p>
+                {supportSent ? (
+                  <div className="text-[10px] font-bold text-emerald-300">
+                    ✅ {t('superchart.backtest.supportSent')}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isSendingSupport}
+                    onClick={handleSendStrategySupport}
+                    className="w-full py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-gray-950 text-[11px] font-extrabold transition-colors"
+                  >
+                    {isSendingSupport
+                      ? t('superchart.backtest.sendingSupport')
+                      : t('superchart.backtest.supportButton')}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Preserved Last Valid AI Strategy Draft */}
+            {preservedStrategy && (
+              <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/35 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-extrabold text-emerald-300">
+                    ✓ {t('superchart.backtest.activeCustomBadge')}
+                  </span>
+                  <div dir="ltr" className="flex items-center gap-1 text-[9px] font-mono text-gray-300">
+                    <span className="px-1.5 py-0.5 rounded bg-gray-950/80 border border-gray-800">
+                      {t('superchart.backtest.entryRulesLabel')}: {preservedStrategy.entryRules?.length || 0}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-gray-950/80 border border-gray-800">
+                      {t('superchart.backtest.exitRulesLabel')}: {preservedStrategy.exitRules?.length || 0}
+                    </span>
+                  </div>
+                </div>
+                <p className="text-[10px] text-gray-200 leading-relaxed">
+                  {preservedStrategy.strategySummary}
+                </p>
+              </div>
+            )}
           </div>
 
           {btError && (

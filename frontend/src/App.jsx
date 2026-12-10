@@ -193,6 +193,8 @@ const App = () => {
   const [vipModalMode, setVipModalMode] = useState('vip');
   const [bootstrapLoaded, setBootstrapLoaded] = useState(false);
   const [sessionExpiredMessage, setSessionExpiredMessage] = useState(null);
+  const [isAccountRestricted, setIsAccountRestricted] = useState(false);
+  const [restrictedMessage, setRestrictedMessage] = useState(null);
   const [appBroadcast, setAppBroadcast] = useState(null);
   const [dismissedBroadcastId, setDismissedBroadcastId] = useState(null);
   const [isVipWelcomeOpen, setIsVipWelcomeOpen] = useState(false);
@@ -323,6 +325,15 @@ const App = () => {
       setIsVipModalOpen(false);
       setIsVipWelcomeOpen(false);
       setSessionExpiredMessage(message || t('errors.sessionExpired'));
+    });
+
+    api.setOnRestricted((message) => {
+      if (!isMounted) return;
+      setIsAccountRestricted(true);
+      setRestrictedMessage(message || t('errors.accountRestrictedMessage'));
+      setIsToolsDrawerOpen(false);
+      setIsVipModalOpen(false);
+      setIsVipWelcomeOpen(false);
     });
 
     // Auto-expand window to maximum available dimensions in Telegram Desktop & Mobile
@@ -456,6 +467,7 @@ const App = () => {
     return () => {
       isMounted = false;
       api.setOnForbidden(null);
+      api.setOnRestricted(null);
     };
   }, []);
 
@@ -3612,7 +3624,44 @@ const App = () => {
         </div>
       )}
 
-      {sessionExpiredMessage && (
+      {isAccountRestricted && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-[200] bg-slate-950 flex items-center justify-center p-5"
+        >
+          <div className="w-full max-w-sm bg-gray-900 border border-rose-500/50 rounded-2xl p-6 text-center space-y-4 shadow-2xl">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-500/15 border border-rose-500/40 flex items-center justify-center text-rose-400 text-2xl font-black">
+              ⛔
+            </div>
+            <h2 className="text-base font-extrabold text-rose-300">
+              {t('errors.accountRestrictedTitle')}
+            </h2>
+            <p className="text-xs sm:text-sm text-gray-200 leading-relaxed">
+              {restrictedMessage || t('errors.accountRestrictedMessage')}
+            </p>
+            <a
+              href="https://t.me"
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => {
+                if (window.Telegram?.WebApp?.close) {
+                  e.preventDefault();
+                  try {
+                    window.Telegram.WebApp.close();
+                  } catch (err) {
+                    // Ignore close failure outside Telegram WebView
+                  }
+                }
+              }}
+              className="block w-full py-2.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-extrabold text-xs transition-colors"
+            >
+              {t('errors.contactSupportButton')}
+            </a>
+          </div>
+        </div>
+      )}
+
+      {sessionExpiredMessage && !isAccountRestricted && (
         <div
           dir="rtl"
           className="fixed inset-0 z-[100] bg-slate-950/95 backdrop-blur-md flex items-center justify-center p-5"

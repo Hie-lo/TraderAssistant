@@ -2,8 +2,8 @@ from typing import Dict, Optional
 from datetime import datetime, timezone
 from dataclasses import dataclass
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update
-from app.core.exceptions import UserBannedError, AuthorizationError
+from sqlalchemy import select, update, or_
+from app.core.exceptions import UserBannedError, AuthorizationError, AccountRestrictedError
 from app.core.logger import logger
 from app.models.user import User
 
@@ -14,6 +14,7 @@ class UserAccessInfo:
     banned_until: Optional[datetime] = None
     ban_reason: Optional[str] = None
     role: str = "USER"
+    is_restricted: bool = False
 
 
 class AccessControlManager:
@@ -23,9 +24,14 @@ class AccessControlManager:
 
     @classmethod
     async def load_restricted_users(cls, session: AsyncSession) -> None:
-        """Loads all non-active users into in-memory access control cache."""
+        """Loads all non-active or security-restricted users into in-memory access control cache."""
         result = await session.execute(
-            select(User).where(User.status.in_(["BANNED", "TEMP_BANNED", "RESTRICTED"]))
+            select(User).where(
+                or_(
+                    User.status.in_(["BANNED", "TEMP_BANNED", "RESTRICTED"]),
+                    User.is_restricted.is_(True),
+                )
+            )
         )
         users = result.scalars().all()
         for u in users:
@@ -33,7 +39,8 @@ class AccessControlManager:
                 status=u.status,
                 banned_until=u.banned_until,
                 ban_reason=u.ban_reason,
-                role=u.role
+                role=u.role,
+                is_restricted=bool(getattr(u, "is_restricted", False)),
             )
         logger.info(f"Loaded {len(cls._restricted_users)} restricted/banned users into memory.")
 
@@ -44,17 +51,19 @@ class AccessControlManager:
         status: str,
         banned_until: Optional[datetime] = None,
         ban_reason: Optional[str] = None,
-        role: str = "USER"
+        role: str = "USER",
+        is_restricted: bool = False,
     ) -> None:
         """Updates in-memory restriction record for a user."""
-        if status == "ACTIVE":
+        if status == "ACTIVE" and not is_restricted:
             cls._restricted_users.pop(user_id, None)
         else:
             cls._restricted_users[user_id] = UserAccessInfo(
                 status=status,
                 banned_until=banned_until,
                 ban_reason=ban_reason,
-                role=role
+                role=role,
+                is_restricted=bool(is_restricted),
             )
 
     @classmethod
@@ -69,7 +78,11 @@ class AccessControlManager:
         Returns immediately in O(1) if active.
         """
         access_info = cls._restricted_users.get(user_id)
-        if not access_info or access_info.status == "ACTIVE":
+        if not access_info:
+            return
+        if access_info.is_restricted:
+            raise AccountRestrictedError()
+        if access_info.status == "ACTIVE":
             return
 
         now = datetime.now(timezone.utc)

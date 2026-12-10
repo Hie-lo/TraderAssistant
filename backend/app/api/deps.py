@@ -6,7 +6,7 @@ from app.database.session import AsyncSessionLocal
 from app.core.security import authenticate_request_credentials, AuthenticatedUser
 from app.core.access_control import AccessControl
 from app.core.rate_limiter import RateLimiter
-from app.core.exceptions import AuthorizationError, MaintenanceModeActive, UserBannedError
+from app.core.exceptions import AccountRestrictedError, AuthorizationError, MaintenanceModeActive, UserBannedError
 from app.core.dynamic_config import DynamicConfig
 from app.core.config import settings
 
@@ -31,6 +31,16 @@ async def resolve_authoritative_role(user: AuthenticatedUser, db: AsyncSession) 
     db_user = await user_repo.get_by_id(user.id)
 
     if db_user is not None:
+        if bool(getattr(db_user, "is_restricted", False)):
+            AccessControl.set_user_restriction(
+                user_id=db_user.id,
+                status=db_user.status,
+                banned_until=db_user.banned_until,
+                ban_reason=db_user.ban_reason,
+                role=db_user.role,
+                is_restricted=True,
+            )
+            raise AccountRestrictedError()
         if db_user.status in ("BANNED", "TEMP_BANNED"):
             AccessControl.set_user_restriction(
                 user_id=db_user.id,
@@ -68,13 +78,24 @@ async def get_current_user(
     if DynamicConfig.get("maintenance_mode", False) and not is_admin:
         raise MaintenanceModeActive()
 
+    from app.repositories.user_repo import UserRepository
+
+    db_user = await UserRepository(db).get_by_id(user.id)
+    if db_user is not None and bool(getattr(db_user, "is_restricted", False)):
+        AccessControl.set_user_restriction(
+            user_id=db_user.id,
+            status=db_user.status,
+            banned_until=db_user.banned_until,
+            ban_reason=db_user.ban_reason,
+            role=db_user.role,
+            is_restricted=True,
+        )
+        raise AccountRestrictedError()
+
     if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.url.path not in (
         "/api/v1/users/accept-tos",
         "/api/users/accept-tos",
     ):
-        from app.repositories.user_repo import UserRepository
-
-        db_user = await UserRepository(db).get_by_id(user.id)
         if db_user is None or not bool(db_user.has_accepted_tos):
             raise AuthorizationError("لطفاً ابتدا قوانین و سلب مسئولیت را مطالعه و تأیید کنید.")
 
