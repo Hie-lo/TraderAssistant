@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { Brain, FlaskConical } from 'lucide-react';
 import { api, getTelegramUserProfile } from './api/client';
 import VipUpgradeModal from './components/VipUpgradeModal';
 import AdminCustomerPanel from './components/AdminCustomerPanel';
@@ -1781,11 +1782,13 @@ const App = () => {
                     <span className="text-[9px] sm:text-[10px] bg-blue-500/15 text-blue-400 border border-blue-500/30 px-2 py-0.5 rounded-full font-medium whitespace-nowrap">
                       سطح انضباط: حرفه‌ای 🛡️
                     </span>
-                    <span className="text-[9px] sm:text-[10px] bg-violet-500/15 text-violet-300 border border-violet-500/30 px-2 py-0.5 rounded-full font-bold whitespace-nowrap">
-                      🧠 توکن AI: <bdi dir="ltr">{Math.max(0, aiDailyFreeLimit - aiFreeUsesToday) + Math.max(0, aiTokens)}</bdi>
+                    <span className="inline-flex items-center gap-1 text-[9px] sm:text-[10px] bg-violet-500/15 text-violet-300 border border-violet-500/30 px-2 py-0.5 rounded-full font-bold whitespace-nowrap">
+                      <Brain size={11} className="shrink-0" />
+                      توکن AI: <bdi dir="ltr">{Math.max(0, aiDailyFreeLimit - aiFreeUsesToday) + Math.max(0, aiTokens)}</bdi>
                     </span>
-                    <span className="text-[9px] sm:text-[10px] bg-amber-500/15 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded-full font-bold whitespace-nowrap">
-                      🧪 بک‌تست امروز: <bdi dir="ltr">{typeof dailyFreeBacktests === 'number' ? dailyFreeBacktests : 3}</bdi>
+                    <span className="inline-flex items-center gap-1 text-[9px] sm:text-[10px] bg-amber-500/15 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded-full font-bold whitespace-nowrap">
+                      <FlaskConical size={11} className="shrink-0" />
+                      بک‌تست امروز: <bdi dir="ltr">{typeof dailyFreeBacktests === 'number' ? dailyFreeBacktests : 3}</bdi>
                     </span>
                   </div>
                 </div>

@@ -136,7 +136,7 @@ const fa = {
       nlpTitle: 'ساخت استراتژی با هوش مصنوعی (NLP)',
       nlpPlaceholder: 'مثلاً: وقتی RSI زیر ۳۰ بود و قیمت به کف ۲۰ کندل اخیر (Lowest_Low_20) رسید وارد شو...',
       buildButton: 'ساخت استراتژی (۱ توکن AI)',
-      buildingButton: 'در حال تبدیل استراتژی شما به الگوریتم...',
+      buildingButton: 'در حال تبدیل به الگوریتم...',
       draftPreservedBadge: 'پیش‌نویس معتبر قبلی حفظ شد',
       activeCustomBadge: 'استراتژی سفارشی فعال',
       entryRulesLabel: 'شروط ورود',

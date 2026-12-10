@@ -386,7 +386,7 @@ async def build_nlp_strategy(
 
         raise HTTPException(
             status_code=400,
-            detail="استراتژی شما بسیار پیچیده است. لطفاً آن را ساده‌تر بیان کنید.",
+            detail="استراتژی شما بسیار پیچیده است. لطفاً ساده‌تر بیان کنید.",
         )
 
     return StrategyBuildResponseSchema(

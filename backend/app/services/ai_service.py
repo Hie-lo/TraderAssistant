@@ -55,9 +55,9 @@ STRATEGY_BUILDER_SYSTEM_PROMPT = (
     'If the user asks for more, output {"is_safe": false, "reason": "TOO_COMPLEX"}.\n'
     "ALLOWED INDICATORS & PRICE ACTION: You can use standard indicators (RSI, MACD, EMA, SMA, BOLL - case-insensitive) "
     "OR Price Action primitives (Lowest_Low_N, Highest_High_N, Consecutive_Bullish_N, Body_Size_Multiplier). "
-    "You are allowed to interpret common price action terms (e.g., 'previous candle', 'stop loss below low', 'support/resistance') "
-    'and map them to logical JSON conditions (e.g., condition: "close < low[2]"). '
-    "Do NOT throw an error for standard trading terminology.\n"
+    "You MUST interpret common price action terms (e.g., 'previous candle', 'stop loss below low') "
+    'and map them to logical JSON conditions (e.g., condition: "close < low[2]") without throwing errors. '
+    "Standard trading terminology is always allowed.\n"
     "DO NOT include markdown fences, commentary, or chain-of-thought. Output ONLY raw JSON.\n"
     'If safe, output EXACTLY this JSON: {"is_safe": true, "strategy_summary": "Persian summary", "entry_rules": [...], "exit_rules": [...]}.'
 )
@@ -663,6 +663,8 @@ class AIService:
 
         if parsed.get("is_safe") is False:
             reason = str(parsed.get("reason") or "TOO_COMPLEX").strip().upper()
+            if reason == "UNSUPPORTED":
+                reason = "UNSUPPORTED_INDICATOR"
             if reason not in ("SECURITY_VIOLATION", "TOO_COMPLEX", "UNSUPPORTED_INDICATOR"):
                 reason = "TOO_COMPLEX"
             return {"is_safe": False, "reason": reason}
