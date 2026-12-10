@@ -1392,30 +1392,68 @@ async def test_portfolio_builder_crud_server_math_and_idor():
 
 @pytest.mark.asyncio
 async def test_trade_backtest_placeholder():
-    headers = {"X-Telegram-Init-Data": "DEV_MOCK_USER"}
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        res = await ac.post(
-            "/api/v1/trade/backtest",
-            json={
-                "symbol": "btcusdt",
-                "timeframe": "1h",
-                "initialCapital": 1000,
-                "leverage": 10,
-                "strategy": "RSI Oversold",
-            },
-            headers=headers,
-        )
-        assert res.status_code == 200
-        body = res.json()
-        assert body["symbol"] == "BTCUSDT"
-        assert body["totalTrades"] == 48
-        assert body["winRate"] == 62.5
-        assert body["netProfit"] > 0
-        assert body["isMock"] is True
+    from app.api.deps import get_current_user
+    from app.core.security import AuthenticatedUser
+    from app.models.user import User
 
-        bad = await ac.post(
-            "/api/v1/trade/backtest",
-            json={"initialCapital": 1000, "leverage": 100, "strategy": "RSI Oversold"},
-            headers=headers,
-        )
-        assert bad.status_code == 422
+    uid_bt = 999888777
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+        id=uid_bt, first_name="Backtester", role="USER"
+    )
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            res = await ac.post(
+                "/api/v1/trade/backtest",
+                json={
+                    "symbol": "btcusdt",
+                    "timeframe": "1h",
+                    "initialCapital": 1000,
+                    "leverage": 10,
+                    "strategy": "RSI Oversold",
+                },
+            )
+            assert res.status_code == 200
+            body = res.json()
+            assert body["symbol"] == "BTCUSDT"
+            assert body["totalTrades"] == 48
+            assert body["winRate"] == 62.5
+            assert body["netProfit"] > 0
+            assert body["dailyFreeBacktests"] == 2
+            assert body["isMock"] is True
+
+            # Exhaust remaining 2 daily backtests, then 4th request must return 403
+            for expected_rem in (1, 0):
+                r_next = await ac.post(
+                    "/api/v1/trade/backtest",
+                    json={"initialCapital": 1000, "leverage": 10, "strategy": "RSI Oversold"},
+                )
+                assert r_next.status_code == 200
+                assert r_next.json()["dailyFreeBacktests"] == expected_rem
+
+            r_exhausted = await ac.post(
+                "/api/v1/trade/backtest",
+                json={"initialCapital": 1000, "leverage": 10, "strategy": "RSI Oversold"},
+            )
+            assert r_exhausted.status_code == 403
+
+            # Admin updates daily_free_backtests independently via /admin/users/{id}/tokens
+            app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+                id=111111111, first_name="Admin", role="ADMIN"
+            )
+            r_admin = await ac.post(
+                f"/api/v1/admin/users/{uid_bt}/tokens",
+                json={"dailyFreeBacktests": 5},
+            )
+            assert r_admin.status_code == 200
+            assert r_admin.json()["dailyFreeBacktests"] == 5
+
+            bad = await ac.post(
+                "/api/v1/trade/backtest",
+                json={"initialCapital": 1000, "leverage": 100, "strategy": "RSI Oversold"},
+            )
+            assert bad.status_code == 422
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+        async with AsyncSessionLocal() as session:
+            await session.execute(delete(User).where(User.id == uid_bt))
+            await session.commit()

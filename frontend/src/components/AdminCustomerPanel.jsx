@@ -40,6 +40,8 @@ export default function AdminCustomerPanel({
   const [vipExactDateInput, setVipExactDateInput] = useState('');
   const [addTokenAmount, setAddTokenAmount] = useState('30');
   const [addingTokens, setAddingTokens] = useState(false);
+  const [backtestQuotaInput, setBacktestQuotaInput] = useState('3');
+  const [savingBacktestQuota, setSavingBacktestQuota] = useState(false);
 
   const [cardNumber, setCardNumber] = useState('');
   const [cardName, setCardName] = useState('');
@@ -230,6 +232,38 @@ export default function AdminCustomerPanel({
       setAdminToast({ type: 'error', msg: err.message || 'خطا در افزودن توکن' });
     } finally {
       setAddingTokens(false);
+    }
+  };
+
+  const handleSetBacktestQuota = async () => {
+    if (!editingVipUser || savingBacktestQuota) return;
+    const quota = parseInt(backtestQuotaInput, 10);
+    if (!Number.isFinite(quota) || quota < 0) {
+      setAdminToast({ type: 'error', msg: 'سهمیه بک‌تست باید عدد صحیح غیرمنفی باشد.' });
+      return;
+    }
+    setSavingBacktestQuota(true);
+    setAdminToast(null);
+    try {
+      const res = await api.addAdminUserTokens(editingVipUser.id, { dailyFreeBacktests: quota });
+      setUsers((prev) =>
+        prev.map((row) =>
+          row.id === editingVipUser.id
+            ? { ...row, dailyFreeBacktests: res.dailyFreeBacktests }
+            : row
+        )
+      );
+      setEditingVipUser((prev) =>
+        prev ? { ...prev, dailyFreeBacktests: res.dailyFreeBacktests } : null
+      );
+      setAdminToast({
+        type: 'success',
+        msg: `سهمیه بک‌تست روزانه ${editingVipUser.firstName} روی ${res.dailyFreeBacktests} تنظیم شد.`,
+      });
+    } catch (err) {
+      setAdminToast({ type: 'error', msg: err.message || 'خطا در تنظیم سهمیه بک‌تست' });
+    } finally {
+      setSavingBacktestQuota(false);
     }
   };
 
@@ -542,6 +576,7 @@ export default function AdminCustomerPanel({
                         onClick={() => {
                           setEditingVipUser(u);
                           setVipExactDateInput(u.subscriptionEndDate ? u.subscriptionEndDate.slice(0, 10) : '');
+                          setBacktestQuotaInput(String(u.dailyFreeBacktests ?? 3));
                         }}
                         className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-[10px] font-bold"
                       >
@@ -586,7 +621,7 @@ export default function AdminCustomerPanel({
                     نقش فعلی: <b className="text-amber-300">{editingVipUser.role}</b> | انقضا: <b className="text-white">{formatDateFa(editingVipUser.subscriptionEndDate)}</b>
                   </div>
                   <div>
-                    توکن پرمیوم: <b className="text-violet-300 font-mono">{editingVipUser.premiumAiTokens ?? 0}</b> | رایگان روزانه: <b className="text-emerald-300 font-mono">{editingVipUser.dailyFreeAiTokens ?? 3}</b>
+                    توکن پرمیوم: <b className="text-violet-300 font-mono">{editingVipUser.premiumAiTokens ?? 0}</b> | AI روزانه: <b className="text-emerald-300 font-mono">{editingVipUser.dailyFreeAiTokens ?? 3}</b> | بک‌تست روزانه: <b className="text-amber-300 font-mono">{editingVipUser.dailyFreeBacktests ?? 3}</b>
                   </div>
                 </div>
 
@@ -609,6 +644,29 @@ export default function AdminCustomerPanel({
                       className="flex-1 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-60 text-white text-xs font-bold"
                     >
                       {addingTokens ? 'در حال ثبت...' : '+ افزودن توکن پرمیوم'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Manual Set Daily Free Backtests */}
+                <div className="space-y-1.5">
+                  <label className="text-[11px] text-amber-300 font-bold block">تنظیم سهمیه بک‌تست روزانه:</label>
+                  <div className="flex gap-1.5">
+                    <input
+                      dir="ltr"
+                      type="number"
+                      min="0"
+                      value={backtestQuotaInput}
+                      onChange={(e) => setBacktestQuotaInput(e.target.value)}
+                      className="w-24 bg-gray-950 border border-gray-700 rounded-lg px-2 py-1.5 text-xs text-center font-mono text-white"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingBacktestQuota}
+                      onClick={handleSetBacktestQuota}
+                      className="flex-1 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-gray-950 text-xs font-extrabold"
+                    >
+                      {savingBacktestQuota ? 'در حال ثبت...' : 'ثبت سهمیه بک‌تست'}
                     </button>
                   </div>
                 </div>

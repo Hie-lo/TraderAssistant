@@ -134,4 +134,5 @@ class BacktestResponseSchema(CamelModel):
     net_profit_pct: float
     max_drawdown_pct: float
     profit_factor: float
+    daily_free_backtests: int = 3
     is_mock: bool = True

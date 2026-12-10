@@ -47,6 +47,7 @@ async def ensure_schema_columns(conn: AsyncConnection) -> None:
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS ai_last_reset_date DATE NOT NULL DEFAULT CURRENT_DATE"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS ai_tokens INTEGER NOT NULL DEFAULT 0"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS daily_free_ai_tokens INTEGER NOT NULL DEFAULT 3"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS daily_free_backtests INTEGER NOT NULL DEFAULT 3"))
         pg_user_cols = (
             await conn.execute(
                 text("SELECT column_name FROM information_schema.columns WHERE table_name = 'users'")
@@ -94,6 +95,8 @@ async def ensure_schema_columns(conn: AsyncConnection) -> None:
                 await conn.execute(text("ALTER TABLE users ADD COLUMN ai_tokens INTEGER NOT NULL DEFAULT 0"))
             if "daily_free_ai_tokens" not in col_names:
                 await conn.execute(text("ALTER TABLE users ADD COLUMN daily_free_ai_tokens INTEGER NOT NULL DEFAULT 3"))
+            if "daily_free_backtests" not in col_names:
+                await conn.execute(text("ALTER TABLE users ADD COLUMN daily_free_backtests INTEGER NOT NULL DEFAULT 3"))
             if "premium_ai_tokens" not in col_names:
                 await conn.execute(text("ALTER TABLE users ADD COLUMN premium_ai_tokens INTEGER NOT NULL DEFAULT 0"))
                 if "ai_tokens" in col_names:

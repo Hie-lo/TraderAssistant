@@ -38,6 +38,8 @@ from app.core.logger import logger
 
 router = APIRouter(prefix="/trades", tags=["Trades"])
 backtest_router = APIRouter(prefix="/trade", tags=["Backtest"])
+# Concurrency guard for CPU-heavy backtests on 1-vCPU / 2GB RAM host
+_backtest_semaphore = asyncio.Semaphore(2)
 
 
 _MOCK_STRATEGY_PROFILES = {
@@ -254,18 +256,44 @@ async def delete_trade_entry(
 @backtest_router.post("/backtest", response_model=BacktestResponseSchema)
 async def run_strategy_backtest(
     payload: BacktestRequestSchema,
-    _current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
-    """Returns a mocked historical PnL summary for the requested strategy and risk parameters."""
-    # shortcut: mocked backtest metrics; replace with historical OHLCV simulation when engine is built
-    profile = _MOCK_STRATEGY_PROFILES.get(
-        payload.strategy,
-        {"trades": 32, "win_rate": 56.3, "base_roi_pct": 11.5, "dd_pct": 6.8, "pf": 1.48},
-    )
-    lev_factor = 1.0 + (payload.leverage - 1) * 0.12
-    net_profit_pct = round(profile["base_roi_pct"] * lev_factor, 2)
-    net_profit = round(payload.initial_capital * (net_profit_pct / 100.0), 2)
-    max_drawdown_pct = round(min(75.0, profile["dd_pct"] * (1.0 + (payload.leverage - 1) * 0.08)), 2)
+    """Deducts from daily_free_backtests (403 if 0) and queues execution behind an asyncio.Semaphore(2)."""
+    from app.api.v1.ai import _ensure_and_lock_user, sync_user_daily_tokens
+
+    repo, db_user = await _ensure_and_lock_user(db, current_user)
+    await sync_user_daily_tokens(db, db_user)
+
+    remaining = int(getattr(db_user, "daily_free_backtests", 0) or 0)
+    if remaining <= 0:
+        raise HTTPException(
+            status_code=403,
+            detail="سهمیه رایگان روزانه بک‌تست شما به پایان رسیده است.",
+        )
+
+    db_user.daily_free_backtests = remaining - 1
+    await db.commit()
+    updated_remaining = int(db_user.daily_free_backtests)
+
+    try:
+        async with _backtest_semaphore:
+            # shortcut: mocked backtest metrics; replace with historical OHLCV simulation when engine is built
+            await asyncio.sleep(0.05)
+            profile = _MOCK_STRATEGY_PROFILES.get(
+                payload.strategy,
+                {"trades": 32, "win_rate": 56.3, "base_roi_pct": 11.5, "dd_pct": 6.8, "pf": 1.48},
+            )
+            lev_factor = 1.0 + (payload.leverage - 1) * 0.12
+            net_profit_pct = round(profile["base_roi_pct"] * lev_factor, 2)
+            net_profit = round(payload.initial_capital * (net_profit_pct / 100.0), 2)
+            max_drawdown_pct = round(min(75.0, profile["dd_pct"] * (1.0 + (payload.leverage - 1) * 0.08)), 2)
+    except Exception:
+        refund_user = await repo.get_by_id_for_update(current_user.id)
+        if refund_user is not None:
+            refund_user.daily_free_backtests = int(getattr(refund_user, "daily_free_backtests", 0) or 0) + 1
+            await db.commit()
+        raise
 
     return BacktestResponseSchema(
         symbol=payload.symbol.strip().upper(),
@@ -279,5 +307,6 @@ async def run_strategy_backtest(
         net_profit_pct=net_profit_pct,
         max_drawdown_pct=max_drawdown_pct,
         profit_factor=profile["pf"],
+        daily_free_backtests=updated_remaining,
         is_mock=True,
     )

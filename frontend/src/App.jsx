@@ -11,7 +11,28 @@ import ResilienceScanner from './components/ResilienceScanner';
 import BottomNav from './components/BottomNav';
 import PortfolioBuilder, { equalizeAllocations } from './components/PortfolioBuilder';
 import PortfolioDetailView from './components/PortfolioDetailView';
+import { useBacktestStore } from './stores/backtestStore';
 import { t } from './locales';
+
+const SUPERCHART_SYMBOL_STORAGE_KEY = 'superchart_active_symbol_v1';
+const SUPERCHART_TIMEFRAME_STORAGE_KEY = 'superchart_active_timeframe_v1';
+
+const readSavedStorage = (key, fallback) => {
+  try {
+    const val = window.localStorage.getItem(key);
+    return val && val.trim().length > 0 ? val.trim() : fallback;
+  } catch (e) {
+    return fallback;
+  }
+};
+
+const writeSavedStorage = (key, val) => {
+  try {
+    window.localStorage.setItem(key, String(val));
+  } catch (e) {
+    // Ignore storage errors
+  }
+};
 
 const consumePendingPortfolioFromStorage = () => {
   try {
@@ -201,7 +222,18 @@ const App = () => {
   const [selectedPortfolioDetail, setSelectedPortfolioDetail] = useState(null);
   const [loadingPortfolioDetail, setLoadingPortfolioDetail] = useState(false);
   const [isToolsDrawerOpen, setIsToolsDrawerOpen] = useState(false);
-  const [superchartTimeframe, setSuperchartTimeframe] = useState('15m');
+  const [superchartSymbol, setSuperchartSymbol] = useState(() =>
+    readSavedStorage(SUPERCHART_SYMBOL_STORAGE_KEY, 'BTCUSDT')
+  );
+  const [superchartTimeframe, setSuperchartTimeframe] = useState(() =>
+    readSavedStorage(SUPERCHART_TIMEFRAME_STORAGE_KEY, '15m')
+  );
+  const [backtestOpenNonce, setBacktestOpenNonce] = useState(0);
+  const {
+    completionToast: backtestCompletionToast,
+    dismissCompletionToast: dismissBacktestToast,
+    setDailyFreeBacktests,
+  } = useBacktestStore();
   const [isDesktopLandscape, setIsDesktopLandscape] = useState(() => {
     if (typeof window === 'undefined') return false;
     const finePointer = window.matchMedia?.('(pointer: fine)')?.matches ?? false;
@@ -357,6 +389,9 @@ const App = () => {
           setAiTokens(data.user.premiumAiTokens);
         } else if (typeof data.user?.aiTokens === 'number') {
           setAiTokens(data.user.aiTokens);
+        }
+        if (typeof data.user?.dailyFreeBacktests === 'number') {
+          setDailyFreeBacktests(data.user.dailyFreeBacktests);
         }
         if (data.appBroadcast !== undefined) {
           setAppBroadcast(data.appBroadcast);
@@ -2612,6 +2647,8 @@ const App = () => {
                             setSelectedPair(
                               matched || buildDynamicPair(sym, marketPricesRef.current[sym] || '0.00')
                             );
+                            setSuperchartSymbol(sym);
+                            writeSavedStorage(SUPERCHART_SYMBOL_STORAGE_KEY, sym);
                             setActiveTab('superchart');
                           }}
                         />
@@ -3432,7 +3469,12 @@ const App = () => {
               } else {
                 setSelectedPair(buildDynamicPair(sym, marketPricesRef.current[sym] || '0.00'));
               }
-              if (tf) setSuperchartTimeframe(tf);
+              setSuperchartSymbol(sym);
+              writeSavedStorage(SUPERCHART_SYMBOL_STORAGE_KEY, sym);
+              if (tf) {
+                setSuperchartTimeframe(tf);
+                writeSavedStorage(SUPERCHART_TIMEFRAME_STORAGE_KEY, tf);
+              }
               setIsToolsDrawerOpen(false);
               setActiveTab('superchart');
             }}
@@ -3444,7 +3486,7 @@ const App = () => {
           <SuperchartView
             pairs={unifiedDirectorySymbols}
             marketPrices={marketPrices}
-            initialSymbol={selectedPair?.symbol || 'BTCUSDT'}
+            initialSymbol={superchartSymbol || selectedPair?.symbol || 'BTCUSDT'}
             initialTimeframe={superchartTimeframe}
             userRole={userRole}
             initialAiFreeUsesToday={aiFreeUsesToday}
@@ -3460,6 +3502,9 @@ const App = () => {
             onOpenResilience={() => setActiveTab('resilience')}
             onAddToPortfolio={addCoinToPortfolio}
             isDesktopLandscape={isDesktopLandscape}
+            onSymbolChange={(nextSym) => setSuperchartSymbol(nextSym)}
+            onTimeframeChange={(nextTf) => setSuperchartTimeframe(nextTf)}
+            backtestOpenNonce={backtestOpenNonce}
           />
         )}
 
@@ -3518,6 +3563,54 @@ const App = () => {
           }
         }}
       />
+
+      {backtestCompletionToast && (
+        <div
+          dir="rtl"
+          role="button"
+          tabIndex={0}
+          onClick={() => {
+            dismissBacktestToast();
+            setBacktestOpenNonce((n) => n + 1);
+            setActiveTab('superchart');
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              dismissBacktestToast();
+              setBacktestOpenNonce((n) => n + 1);
+              setActiveTab('superchart');
+            }
+          }}
+          className={`fixed top-4 left-1/2 -translate-x-1/2 z-[11000] w-[calc(100%-2rem)] max-w-sm px-3.5 py-2.5 rounded-2xl border shadow-2xl backdrop-blur-md cursor-pointer flex items-center justify-between gap-2 transition-transform active:scale-[0.98] ${
+            backtestCompletionToast.isError
+              ? 'bg-rose-950/95 border-rose-500/60 text-rose-100'
+              : 'bg-gray-950/95 border-amber-400/60 text-amber-100'
+          }`}
+        >
+          <div className="min-w-0">
+            <div className="text-xs font-extrabold truncate">{backtestCompletionToast.message}</div>
+            <div className="text-[10px] text-gray-300 mt-0.5 flex items-center gap-1.5">
+              <span>{t('superchart.backtest.readyToastHint')}</span>
+              {backtestCompletionToast.symbol && (
+                <bdi dir="ltr" className="font-mono text-amber-300 font-bold">
+                  {backtestCompletionToast.symbol} · {backtestCompletionToast.timeframe}
+                </bdi>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              dismissBacktestToast();
+            }}
+            aria-label="بستن اعلان"
+            className="shrink-0 w-6 h-6 rounded-lg bg-white/10 hover:bg-white/20 text-xs flex items-center justify-center"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {sessionExpiredMessage && (
         <div

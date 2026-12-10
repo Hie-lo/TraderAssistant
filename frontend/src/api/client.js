@@ -527,11 +527,16 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  addAdminUserTokens: (userId, amount) =>
-    request(`/api/v1/admin/users/${userId}/tokens`, {
+  addAdminUserTokens: (userId, payloadOrAmount) => {
+    const body =
+      typeof payloadOrAmount === "object" && payloadOrAmount !== null
+        ? payloadOrAmount
+        : { amount: payloadOrAmount };
+    return request(`/api/v1/admin/users/${userId}/tokens`, {
       method: "POST",
-      body: JSON.stringify({ amount }),
-    }),
+      body: JSON.stringify(body),
+    });
+  },
 
   sendAppBroadcast: (message) =>
     request("/api/v1/admin/broadcast/app", {

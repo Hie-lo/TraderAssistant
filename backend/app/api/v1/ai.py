@@ -19,6 +19,7 @@ router = APIRouter(prefix="/ai", tags=["AI Chart Validator"])
 
 
 DAILY_FREE_TOKEN_ALLOCATION = 3
+DAILY_FREE_BACKTEST_ALLOCATION = 3
 
 
 def _get_daily_free_limit() -> int:
@@ -124,11 +125,12 @@ def _normalize_date(raw_date: Any) -> Optional[date]:
 
 
 async def sync_user_daily_tokens(db: AsyncSession, db_user: Any) -> bool:
-    """Resets daily_free_ai_tokens strictly to 3 (non-stacking) when last_free_token_reset is not today."""
+    """Resets daily_free_ai_tokens and daily_free_backtests strictly to 3 when last_free_token_reset is not today."""
     today = datetime.now(timezone.utc).date()
     last_reset = _normalize_date(getattr(db_user, "last_free_token_reset", None))
     if last_reset != today:
         db_user.daily_free_ai_tokens = DAILY_FREE_TOKEN_ALLOCATION
+        db_user.daily_free_backtests = DAILY_FREE_BACKTEST_ALLOCATION
         db_user.last_free_token_reset = today
         db_user.ai_free_uses_today = 0
         db_user.ai_last_reset_date = today

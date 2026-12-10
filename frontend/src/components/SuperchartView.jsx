@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { chartStreamManager, normalizeCandlePayload } from '../services/ChartStreamManager';
+import { useBacktestStore } from '../stores/backtestStore';
 import CenteredModal from './CenteredModal';
 import SimpleMarkdown from './SimpleMarkdown';
 import AccordionHistoryItem from './AccordionHistoryItem';
@@ -262,6 +263,25 @@ const INDICATORS = [
 const DRAWINGS_STORAGE_PREFIX = 'superchart_drawings_v1_';
 const INDICATORS_STORAGE_KEY = 'superchart_indicators_v1';
 const LEGEND_STORAGE_KEY = 'superchart_legend_visible_v1';
+const SYMBOL_STORAGE_KEY = 'superchart_active_symbol_v1';
+const TIMEFRAME_STORAGE_KEY = 'superchart_active_timeframe_v1';
+
+const safeReadStorage = (key, fallback = '') => {
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw && raw.trim().length > 0 ? raw.trim() : fallback;
+  } catch (e) {
+    return fallback;
+  }
+};
+
+const safeWriteStorage = (key, val) => {
+  try {
+    window.localStorage.setItem(key, String(val));
+  } catch (e) {
+    // Ignore restricted WebView localStorage failures
+  }
+};
 
 const safeReadJson = (key, fallback) => {
   try {
@@ -440,6 +460,9 @@ const SuperchartView = ({
   onAddToPortfolio,
   onForceVipLock,
   isDesktopLandscape = false,
+  onSymbolChange,
+  onTimeframeChange,
+  backtestOpenNonce = 0,
 }) => {
   const wrapperRef = useRef(null);
   const containerRef = useRef(null);
@@ -449,8 +472,8 @@ const SuperchartView = ({
   const sepDragCleanupRef = useRef(null);
 
   const [isChartReady, setIsChartReady] = useState(false);
-  const [symbol, setSymbol] = useState(initialSymbol || 'BTCUSDT');
-  const [timeframe, setTimeframe] = useState(initialTimeframe || '15m');
+  const [symbol, setSymbol] = useState(() => safeReadStorage(SYMBOL_STORAGE_KEY) || initialSymbol || 'BTCUSDT');
+  const [timeframe, setTimeframe] = useState(() => safeReadStorage(TIMEFRAME_STORAGE_KEY) || initialTimeframe || '15m');
 
   useEffect(() => {
     if (initialSymbol) setSymbol(initialSymbol);
@@ -459,6 +482,18 @@ const SuperchartView = ({
   useEffect(() => {
     if (initialTimeframe) setTimeframe(initialTimeframe);
   }, [initialTimeframe]);
+
+  useEffect(() => {
+    if (!symbol) return;
+    safeWriteStorage(SYMBOL_STORAGE_KEY, symbol);
+    onSymbolChange?.(symbol);
+  }, [symbol, onSymbolChange]);
+
+  useEffect(() => {
+    if (!timeframe) return;
+    safeWriteStorage(TIMEFRAME_STORAGE_KEY, timeframe);
+    onTimeframeChange?.(timeframe);
+  }, [timeframe, onTimeframeChange]);
   const [activeTool, setActiveTool] = useState(null);
   const [selectedOverlay, setSelectedOverlay] = useState(null); // { id, color, paneId }
   const [dragHandlePos, setDragHandlePos] = useState(null); // { x, y }
@@ -497,10 +532,23 @@ const SuperchartView = ({
   const [btCapital, setBtCapital] = useState('1000');
   const [btLeverage, setBtLeverage] = useState(10);
   const [btStrategy, setBtStrategy] = useState(BACKTEST_STRATEGIES[0].id);
-  const [btLoading, setBtLoading] = useState(false);
-  const [btResult, setBtResult] = useState(null);
-  const [btError, setBtError] = useState(null);
+  const [btLocalError, setBtLocalError] = useState(null);
   const aiToastTimerRef = useRef(null);
+
+  const {
+    isRunning: btLoading,
+    result: btResult,
+    error: btStoreError,
+    dailyFreeBacktests,
+    runBacktest: runGlobalBacktest,
+    clearError: clearBacktestStoreError,
+  } = useBacktestStore();
+
+  useEffect(() => {
+    if (backtestOpenNonce > 0) {
+      setIsBacktestOpen(true);
+    }
+  }, [backtestOpenNonce]);
 
   const symbolRef = useRef(symbol);
   symbolRef.current = symbol;
@@ -553,9 +601,12 @@ const SuperchartView = ({
   const persistDrawingsForCurrentSymbol = useCallback(() => {
     const chart = chartRef.current;
     if (!chart || isRestoringRef.current) return;
-    const overlays = chart.getOverlays() || [];
+    const overlays =
+      (typeof chart.getOverlayList === 'function'
+        ? chart.getOverlayList()
+        : chart.getOverlays?.()) || [];
     const serialized = overlays
-      .filter((ov) => Array.isArray(ov.points) && ov.points.length > 0)
+      .filter((ov) => Array.isArray(ov.points) && ov.points.length > 0 && ov.points.every((pt) => pt && pt.value !== undefined))
       .map((ov) => ({
         name: ov.name,
         color: ov.styles?.line?.color || '#3b82f6',
@@ -758,6 +809,7 @@ const SuperchartView = ({
     const sepInitRaf = window.requestAnimationFrame(syncSeparatorHandles);
 
     return () => {
+      persistDrawingsForCurrentSymbol();
       setIsChartReady(false);
       window.cancelAnimationFrame(sepInitRaf);
       dragCleanupRef.current?.();
@@ -772,7 +824,7 @@ const SuperchartView = ({
       dispose(container);
       chartRef.current = null;
     };
-  }, [computeDragHandlePos, syncSeparatorHandles]);
+  }, [computeDragHandlePos, persistDrawingsForCurrentSymbol, syncSeparatorHandles]);
 
   // 2. Sync dynamic Y-axis thickness, OHLCV legend visibility & desktop split resizing without reloading data
   useEffect(() => {
@@ -1321,25 +1373,22 @@ const SuperchartView = ({
     e?.preventDefault?.();
     const cap = parseFloat(btCapital);
     if (!Number.isFinite(cap) || cap <= 0) {
-      setBtError(t('superchart.backtest.invalidCapital'));
+      setBtLocalError(t('superchart.backtest.invalidCapital'));
       return;
     }
-    setBtError(null);
-    setBtLoading(true);
-    try {
-      const res = await api.runBacktest({
-        symbol,
-        timeframe,
-        initialCapital: cap,
-        leverage: Math.min(50, Math.max(1, Number(btLeverage) || 1)),
-        strategy: btStrategy,
-      });
-      setBtResult(res);
-    } catch (err) {
-      setBtError(err?.message || t('superchart.backtest.error'));
-    } finally {
-      setBtLoading(false);
+    if (typeof dailyFreeBacktests === 'number' && dailyFreeBacktests <= 0) {
+      setBtLocalError(t('superchart.backtest.quotaExhausted'));
+      return;
     }
+    setBtLocalError(null);
+    clearBacktestStoreError();
+    await runGlobalBacktest({
+      symbol,
+      timeframe,
+      initialCapital: cap,
+      leverage: Math.min(50, Math.max(1, Number(btLeverage) || 1)),
+      strategy: btStrategy,
+    });
   };
 
   const handleAnalyzeWithAi = async () => {
@@ -1523,6 +1572,8 @@ const SuperchartView = ({
 
   const renderBacktestPanelBody = () => {
     const isPositive = Number(btResult?.netProfit ?? 0) >= 0;
+    const btError = btLocalError || btStoreError;
+    const remainingBacktests = typeof dailyFreeBacktests === 'number' ? dailyFreeBacktests : 3;
     return (
       <div dir="rtl" className="flex flex-col h-full min-h-0">
         <div className="shrink-0 px-4 py-3 border-b border-gray-800/90 flex items-center justify-between gap-2 bg-gray-950/90">
@@ -1541,6 +1592,9 @@ const SuperchartView = ({
                 {symbol} · {timeframe}
               </bdi>
             </p>
+            <div className="mt-1.5 inline-flex items-center px-2 py-0.5 rounded-md bg-gray-900 border border-gray-800 text-[10px] font-bold text-emerald-300">
+              {t('superchart.backtest.dailyQuota', { count: remainingBacktests })}
+            </div>
           </div>
           <button
             type="button"

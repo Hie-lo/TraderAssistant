@@ -30,6 +30,7 @@ class AdminUserItemSchema(CamelModel):
     default_balance: str
     trades_count: int
     daily_free_ai_tokens: int = 3
+    daily_free_backtests: int = 3
     premium_ai_tokens: int = 0
     subscription_end_date: Optional[str] = None
     created_at: str
@@ -64,8 +65,9 @@ class AiEconomySettingsSchema(CamelModel):
 
 
 class AdminAddTokensSchema(CamelModel):
-    """Schema for manually crediting premium_ai_tokens to a user."""
-    amount: int = Field(..., gt=0, le=100000)
+    """Schema for manually crediting premium_ai_tokens and/or updating daily_free_backtests."""
+    amount: Optional[int] = Field(default=None, gt=0, le=100000)
+    daily_free_backtests: Optional[int] = Field(default=None, ge=0, le=10000)
 
 
 class BroadcastMessageSchema(CamelModel):

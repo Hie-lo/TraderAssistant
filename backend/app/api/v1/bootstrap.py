@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, get_current_user
-from app.api.v1.ai import sync_user_daily_tokens, DAILY_FREE_TOKEN_ALLOCATION
+from app.api.v1.ai import sync_user_daily_tokens, DAILY_FREE_TOKEN_ALLOCATION, DAILY_FREE_BACKTEST_ALLOCATION
 from app.core.security import AuthenticatedUser
 from app.core.dynamic_config import DynamicConfig
 from app.repositories.user_repo import UserRepository
@@ -74,6 +74,7 @@ async def get_initial_bootstrap(
     await sync_user_daily_tokens(db, db_user)
     final_role = "ADMIN" if current_user.role == "ADMIN" else effective_role
     daily_free = max(0, int(getattr(db_user, "daily_free_ai_tokens", DAILY_FREE_TOKEN_ALLOCATION) or 0))
+    daily_backtests = max(0, int(getattr(db_user, "daily_free_backtests", DAILY_FREE_BACKTEST_ALLOCATION) or 0))
     premium_tokens = max(0, int(getattr(db_user, "premium_ai_tokens", 0) or 0))
     last_reset = getattr(db_user, "last_free_token_reset", None)
     return BootstrapResponseSchema(
@@ -90,6 +91,7 @@ async def get_initial_bootstrap(
             ),
             photo_url=current_user.photo_url,
             daily_free_ai_tokens=daily_free,
+            daily_free_backtests=daily_backtests,
             premium_ai_tokens=premium_tokens,
             last_free_token_reset=last_reset.isoformat() if last_reset else None,
             ai_free_uses_today=max(0, DAILY_FREE_TOKEN_ALLOCATION - daily_free),

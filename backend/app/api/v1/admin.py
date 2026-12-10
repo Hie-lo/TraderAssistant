@@ -62,6 +62,7 @@ async def list_users(
             default_balance=f"{u.default_balance:.2f}",
             trades_count=count,
             daily_free_ai_tokens=int(getattr(u, "daily_free_ai_tokens", 3) or 0),
+            daily_free_backtests=int(getattr(u, "daily_free_backtests", 3) or 0),
             premium_ai_tokens=int(getattr(u, "premium_ai_tokens", 0) or 0),
             subscription_end_date=u.subscription_end_date.isoformat() if u.subscription_end_date else None,
             created_at=u.created_at.strftime("%Y-%m-%d %H:%M"),
@@ -281,18 +282,20 @@ async def add_user_premium_tokens(
     admin_user: AuthenticatedUser = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Manually credits a positive amount of permanent premium_ai_tokens to a user."""
+    """Manually credits premium_ai_tokens and/or sets daily_free_backtests separately for a user."""
     updated = await SubscriptionService.add_manual_tokens(
         session=db,
         admin_id=admin_user.id,
         target_user_id=target_user_id,
         amount=payload.amount,
+        daily_free_backtests=payload.daily_free_backtests,
     )
     return {
         "success": True,
         "userId": updated.id,
         "premiumAiTokens": int(updated.premium_ai_tokens or 0),
         "dailyFreeAiTokens": int(updated.daily_free_ai_tokens or 0),
+        "dailyFreeBacktests": int(getattr(updated, "daily_free_backtests", 3) or 0),
     }
 
 

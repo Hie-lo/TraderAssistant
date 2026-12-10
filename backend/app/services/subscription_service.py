@@ -317,25 +317,40 @@ class SubscriptionService:
         session: AsyncSession,
         admin_id: int,
         target_user_id: int,
-        amount: int,
+        amount: Optional[int] = None,
+        daily_free_backtests: Optional[int] = None,
     ) -> User:
-        if int(amount) <= 0:
+        if amount is None and daily_free_backtests is None:
+            raise BusinessValidationError("حداقل یکی از مقادیر توکن AI یا سهمیه بک‌تست باید ارسال شود.")
+        if amount is not None and int(amount) <= 0:
             raise BusinessValidationError("تعداد توکن باید بزرگتر از صفر باشد.")
+        if daily_free_backtests is not None and int(daily_free_backtests) < 0:
+            raise BusinessValidationError("سهمیه بک‌تست نمی‌تواند منفی باشد.")
+
         user_repo = UserRepository(session)
         sys_repo = SystemRepository(session)
         user = await user_repo.get_by_id_for_update(target_user_id)
         if not user:
             raise NotFoundError(f"کاربری با شناسه {target_user_id} یافت نشد.")
 
-        user.premium_ai_tokens = int(getattr(user, "premium_ai_tokens", 0) or 0) + int(amount)
-        user.ai_tokens = user.premium_ai_tokens
+        audit_details = {}
+        if amount is not None:
+            user.premium_ai_tokens = int(getattr(user, "premium_ai_tokens", 0) or 0) + int(amount)
+            user.ai_tokens = user.premium_ai_tokens
+            audit_details["amount"] = int(amount)
+            audit_details["premium_ai_tokens"] = user.premium_ai_tokens
+
+        if daily_free_backtests is not None:
+            user.daily_free_backtests = int(daily_free_backtests)
+            audit_details["daily_free_backtests"] = user.daily_free_backtests
+
         await session.commit()
         await session.refresh(user)
         await sys_repo.add_audit_log(
             admin_id=admin_id,
             action="ADMIN_ADD_TOKENS",
             target_id=str(target_user_id),
-            details={"amount": int(amount), "premium_ai_tokens": user.premium_ai_tokens},
+            details=audit_details,
         )
-        logger.info(f"Admin {admin_id} added +{amount} premium_ai_tokens to user {target_user_id} -> balance={user.premium_ai_tokens}")
+        logger.info(f"Admin {admin_id} updated quotas for user {target_user_id}: {audit_details}")
         return user
