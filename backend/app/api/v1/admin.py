@@ -64,6 +64,7 @@ async def list_users(
             daily_free_ai_tokens=int(getattr(u, "daily_free_ai_tokens", 3) or 0),
             daily_free_backtests=int(getattr(u, "daily_free_backtests", 3) or 0),
             premium_ai_tokens=int(getattr(u, "premium_ai_tokens", 0) or 0),
+            premium_backtest_tokens=int(getattr(u, "premium_backtest_tokens", 0) or 0),
             subscription_end_date=u.subscription_end_date.isoformat() if u.subscription_end_date else None,
             created_at=u.created_at.strftime("%Y-%m-%d %H:%M"),
             last_active_at=u.last_active_at.strftime("%Y-%m-%d %H:%M")
@@ -271,6 +272,8 @@ async def manual_edit_user_vip(
         "role": updated.role,
         "premiumAiTokens": int(getattr(updated, "premium_ai_tokens", 0) or 0),
         "dailyFreeAiTokens": int(getattr(updated, "daily_free_ai_tokens", 3) or 0),
+        "premiumBacktestTokens": int(getattr(updated, "premium_backtest_tokens", 0) or 0),
+        "dailyFreeBacktests": int(getattr(updated, "daily_free_backtests", 3) or 0),
         "subscriptionEndDate": updated.subscription_end_date.isoformat() if updated.subscription_end_date else None,
     }
 
@@ -282,13 +285,14 @@ async def add_user_premium_tokens(
     admin_user: AuthenticatedUser = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Manually credits premium_ai_tokens and/or sets daily_free_backtests separately for a user."""
+    """Manually credits premium AI/backtest tokens and/or sets daily_free_backtests separately for a user."""
     updated = await SubscriptionService.add_manual_tokens(
         session=db,
         admin_id=admin_user.id,
         target_user_id=target_user_id,
         amount=payload.amount,
         daily_free_backtests=payload.daily_free_backtests,
+        premium_backtest_tokens=payload.premium_backtest_tokens,
     )
     return {
         "success": True,
@@ -296,6 +300,7 @@ async def add_user_premium_tokens(
         "premiumAiTokens": int(updated.premium_ai_tokens or 0),
         "dailyFreeAiTokens": int(updated.daily_free_ai_tokens or 0),
         "dailyFreeBacktests": int(getattr(updated, "daily_free_backtests", 3) or 0),
+        "premiumBacktestTokens": int(getattr(updated, "premium_backtest_tokens", 0) or 0),
     }
 
 
@@ -467,10 +472,12 @@ async def update_vip_settings(
 async def get_ai_economy_settings(
     admin_user: AuthenticatedUser = Depends(require_admin),
 ):
-    """Returns dynamic AI economy settings (daily free quota & VIP bundle tokens)."""
+    """Returns dynamic AI & backtest economy settings."""
     return AiEconomySettingsSchema(
         ai_daily_free_limit=int(DynamicConfig.get("ai_daily_free_limit", 5)),
         vip_bundle_tokens=int(DynamicConfig.get("vip_bundle_tokens", 50)),
+        backtest_token_unit_price=SubscriptionService.get_backtest_token_unit_price(),
+        vip_backtest_tokens_bonus=SubscriptionService.get_vip_backtest_tokens_bonus(),
     )
 
 
@@ -480,13 +487,21 @@ async def update_ai_economy_settings(
     admin_user: AuthenticatedUser = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Dynamically updates AI daily free quota and VIP 1-month bundled tokens in PostgreSQL & RAM."""
+    """Dynamically updates AI/backtest economy settings in PostgreSQL & RAM."""
     await AdminService.update_dynamic_config(
         db, admin_user.id, "ai_daily_free_limit", int(payload.ai_daily_free_limit)
     )
     await AdminService.update_dynamic_config(
         db, admin_user.id, "vip_bundle_tokens", int(payload.vip_bundle_tokens)
     )
+    if payload.backtest_token_unit_price is not None:
+        await AdminService.update_dynamic_config(
+            db, admin_user.id, "backtest_token_unit_price", int(payload.backtest_token_unit_price)
+        )
+    if payload.vip_backtest_tokens_bonus is not None:
+        await AdminService.update_dynamic_config(
+            db, admin_user.id, "vip_backtest_tokens_bonus", int(payload.vip_backtest_tokens_bonus)
+        )
     current_bundled = dict(
         DynamicConfig.get("vip_bundled_ai_tokens", SubscriptionService.DEFAULT_BUNDLED_TOKENS)
     )
@@ -496,4 +511,6 @@ async def update_ai_economy_settings(
         "success": True,
         "aiDailyFreeLimit": int(payload.ai_daily_free_limit),
         "vipBundleTokens": int(payload.vip_bundle_tokens),
+        "backtestTokenUnitPrice": SubscriptionService.get_backtest_token_unit_price(),
+        "vipBacktestTokensBonus": SubscriptionService.get_vip_backtest_tokens_bonus(),
     }

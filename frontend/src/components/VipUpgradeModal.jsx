@@ -39,12 +39,18 @@ export default function VipUpgradeModal({
     adminCardName: 'مدیر سیستم',
     vipPrices: { '1': 290000, '3': 750000, '6': 1350000 },
     vipBundledAiTokens: DEFAULT_BUNDLED_TOKENS,
+    vipBacktestTokensBonus: 30,
+    backtestTokenUnitPrice: 5000,
     aiTokenPacks: DEFAULT_TOKEN_PACKS,
   });
-  const [checkoutMode, setCheckoutMode] = useState(initialMode === 'tokens' ? 'tokens' : 'vip');
+  const [checkoutMode, setCheckoutMode] = useState(
+    initialMode === 'tokens' || initialMode === 'backtest' ? initialMode : 'vip'
+  );
   const [payments, setPayments] = useState([]);
   const [selectedPlan, setSelectedPlan] = useState(1);
   const [selectedTokenPack, setSelectedTokenPack] = useState('100');
+  const [backtestQtyInput, setBacktestQtyInput] = useState('10');
+  const [userBacktestQuota, setUserBacktestQuota] = useState({ daily: null, premium: null });
   const [receiptFile, setReceiptFile] = useState(null);
   const [receiptPreview, setReceiptPreview] = useState(null);
   const [copiedCard, setCopiedCard] = useState(false);
@@ -54,7 +60,7 @@ export default function VipUpgradeModal({
 
   useEffect(() => {
     if (!isOpen) return;
-    setCheckoutMode(initialMode === 'tokens' ? 'tokens' : 'vip');
+    setCheckoutMode(initialMode === 'tokens' || initialMode === 'backtest' ? initialMode : 'vip');
     setFeedback(null);
     api.getVipPlans()
       .then((res) => {
@@ -63,11 +69,23 @@ export default function VipUpgradeModal({
           adminCardName: res.adminCardName,
           vipPrices: res.vipPrices || { '1': 290000, '3': 750000, '6': 1350000 },
           vipBundledAiTokens: res.vipBundledAiTokens || DEFAULT_BUNDLED_TOKENS,
+          vipBacktestTokensBonus: res.vipBacktestTokensBonus ?? 30,
+          backtestTokenUnitPrice: res.backtestTokenUnitPrice ?? 5000,
           aiTokenPacks: res.aiTokenPacks || DEFAULT_TOKEN_PACKS,
+        });
+        setUserBacktestQuota({
+          daily: typeof res.dailyFreeBacktests === 'number' ? res.dailyFreeBacktests : null,
+          premium: typeof res.premiumBacktestTokens === 'number' ? res.premiumBacktestTokens : null,
         });
         if (Array.isArray(res.payments)) setPayments(res.payments);
         if (onVipUpdated && res.role) {
-          onVipUpdated(res.role, res.subscriptionEndDate, res.aiTokens);
+          onVipUpdated(
+            res.role,
+            res.subscriptionEndDate,
+            res.aiTokens,
+            res.dailyFreeBacktests,
+            res.premiumBacktestTokens
+          );
         }
       })
       .catch((err) => {
@@ -85,6 +103,14 @@ export default function VipUpgradeModal({
     vipInfo.aiTokenPacks?.[selectedTokenPack] ||
     tokenPacksList[0] ||
     DEFAULT_TOKEN_PACKS['100'];
+  const backtestUnitPrice = Math.max(100, Number(vipInfo.backtestTokenUnitPrice) || 5000);
+  const vipBacktestBonus = Math.max(0, Number(vipInfo.vipBacktestTokensBonus ?? 30));
+  const parsedBacktestQty = Math.min(10000, Math.max(1, parseInt(backtestQtyInput, 10) || 1));
+  const backtestTotalPrice = parsedBacktestQty * backtestUnitPrice;
+  const totalUserBacktests =
+    userBacktestQuota.daily !== null && userBacktestQuota.premium !== null
+      ? userBacktestQuota.daily + userBacktestQuota.premium
+      : null;
 
   const handleFileChange = (e) => {
     const file = e.target.files?.[0];
@@ -110,13 +136,25 @@ export default function VipUpgradeModal({
     setIsSubmitting(true);
     setFeedback(null);
     try {
-      const isTokenCheckout = checkoutMode === 'tokens';
-      const res = await api.submitVipPayment(
-        isTokenCheckout ? null : selectedPlan,
-        receiptFile,
-        isTokenCheckout ? 'PAYMENT_TYPE_AI_TOKENS' : 'VIP_SUBSCRIPTION',
-        isTokenCheckout ? String(activePack.id || activePack.tokens) : null
-      );
+      let res;
+      if (checkoutMode === 'tokens') {
+        res = await api.submitVipPayment(
+          null,
+          receiptFile,
+          'PAYMENT_TYPE_AI_TOKENS',
+          String(activePack.id || activePack.tokens)
+        );
+      } else if (checkoutMode === 'backtest') {
+        res = await api.submitVipPayment(
+          null,
+          receiptFile,
+          'PAYMENT_TYPE_BACKTEST_TOKENS',
+          null,
+          parsedBacktestQty
+        );
+      } else {
+        res = await api.submitVipPayment(selectedPlan, receiptFile, 'VIP_SUBSCRIPTION', null);
+      }
       if (res.payment) {
         setPayments((prev) => [res.payment, ...prev]);
       }
@@ -150,14 +188,18 @@ export default function VipUpgradeModal({
         <div className="flex items-center justify-between border-b border-gray-800 pb-3">
           <div className="flex items-center gap-2">
             <span className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-lg">
-              {checkoutMode === 'tokens' ? '🪙' : '👑'}
+              {checkoutMode === 'tokens' ? '🪙' : checkoutMode === 'backtest' ? '🧪' : '👑'}
             </span>
             <div>
               <h2 className="text-sm sm:text-base font-extrabold text-white">
-                {checkoutMode === 'tokens' ? 'خرید بسته توکن AI' : 'اشتراک ویژه (VIP)'}
+                {checkoutMode === 'tokens'
+                  ? 'خرید بسته توکن AI'
+                  : checkoutMode === 'backtest'
+                  ? 'خرید توکن بک‌تست'
+                  : 'اشتراک ویژه (VIP)'}
               </h2>
               <span className="text-[10px] sm:text-xs text-gray-400 block">
-                ژورنال نامحدود • سوپرچارت زنده • تحلیل هوشمند AI
+                ژورنال نامحدود • سوپرچارت زنده • تحلیل هوشمند AI و بک‌تست
               </span>
             </div>
           </div>
@@ -170,29 +212,40 @@ export default function VipUpgradeModal({
           </button>
         </div>
 
-        {/* Mode Switcher: VIP Subscriptions vs Standalone AI Token Packs */}
-        <div className="grid grid-cols-2 gap-1.5 bg-gray-950 p-1 rounded-xl border border-gray-800">
+        {/* Mode Switcher: VIP Subscriptions vs AI Token Packs vs Backtest Tokens */}
+        <div className="grid grid-cols-3 gap-1.5 bg-gray-950 p-1 rounded-xl border border-gray-800">
           <button
             type="button"
             onClick={() => { setCheckoutMode('vip'); setFeedback(null); }}
-            className={`py-2 rounded-lg text-xs font-bold transition-all ${
+            className={`py-2 px-1 rounded-lg text-[10px] sm:text-xs font-bold transition-all ${
               checkoutMode === 'vip'
                 ? 'bg-amber-500 text-gray-950 shadow'
                 : 'text-gray-400 hover:text-white'
             }`}
           >
-            👑 اشتراک VIP (+ توکن هدیه)
+            👑 اشتراک VIP
           </button>
           <button
             type="button"
             onClick={() => { setCheckoutMode('tokens'); setFeedback(null); }}
-            className={`py-2 rounded-lg text-xs font-bold transition-all ${
+            className={`py-2 px-1 rounded-lg text-[10px] sm:text-xs font-bold transition-all ${
               checkoutMode === 'tokens'
                 ? 'bg-violet-600 text-white shadow'
                 : 'text-gray-400 hover:text-white'
             }`}
           >
-            🪙 بسته‌های توکن AI
+            🪙 توکن AI
+          </button>
+          <button
+            type="button"
+            onClick={() => { setCheckoutMode('backtest'); setFeedback(null); }}
+            className={`py-2 px-1 rounded-lg text-[10px] sm:text-xs font-bold transition-all ${
+              checkoutMode === 'backtest'
+                ? 'bg-cyan-600 text-white shadow'
+                : 'text-gray-400 hover:text-white'
+            }`}
+          >
+            🧪 خرید توکن بک‌تست
           </button>
         </div>
 
@@ -208,10 +261,15 @@ export default function VipUpgradeModal({
               {userRole === 'ADMIN' ? 'مدیر ارشد (دسترسی کامل)' : userRole === 'VIP' ? 'عضو ویژه VIP' : 'کاربر رایگان'}
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <span dir="rtl" className="text-[10px] font-medium bg-violet-950/70 text-violet-200 px-2 py-1 rounded-lg border border-violet-500/30">
               {t('vip.aiTokensBadge', { count: aiTokens })}
             </span>
+            {totalUserBacktests !== null && (
+              <span dir="rtl" className="text-[10px] font-medium bg-cyan-950/70 text-cyan-200 px-2 py-1 rounded-lg border border-cyan-500/30">
+                {t('vip.backtestTokensBadge', { count: totalUserBacktests })}
+              </span>
+            )}
             {userRole === 'VIP' && (
               <span className="text-[10px] font-mono bg-gray-900 px-2 py-1 rounded-lg border border-amber-500/20">
                 اعتبار تا: {formatDateShort(subscriptionEndDate)}
@@ -220,10 +278,10 @@ export default function VipUpgradeModal({
           </div>
         </div>
 
-        {/* Selector: VIP Plan Pricing Cards OR Standalone AI Token Packs */}
+        {/* Selector: VIP Plan Cards OR AI Token Packs OR Custom Backtest Token Quantity */}
         {checkoutMode === 'vip' ? (
           <div className="space-y-2">
-            <span className="text-xs font-bold text-gray-300 block">۱. انتخاب پلن اشتراک (همراه با توکن AI):</span>
+            <span className="text-xs font-bold text-gray-300 block">۱. انتخاب پلن اشتراک (همراه با هدیه AI و بک‌تست):</span>
             <div className="grid grid-cols-3 gap-2">
               {plans.map((pl) => {
                 const priceVal = vipInfo.vipPrices?.[String(pl.months)] ?? vipInfo.vipPrices?.[pl.months] ?? 0;
@@ -253,9 +311,72 @@ export default function VipUpgradeModal({
                     <span dir="rtl" className="text-[9px] px-1.5 py-0.5 rounded-md bg-violet-500/15 border border-violet-500/30 text-violet-200 font-bold mt-0.5">
                       {t('vip.includesBundledTokens', { count: bundledTokens })}
                     </span>
+                    {vipBacktestBonus > 0 && (
+                      <span dir="rtl" className="text-[9px] px-1.5 py-0.5 rounded-md bg-cyan-500/15 border border-cyan-500/30 text-cyan-200 font-bold">
+                        {t('vip.includesBacktestBonus', { count: vipBacktestBonus })}
+                      </span>
+                    )}
                   </button>
                 );
               })}
+            </div>
+          </div>
+        ) : checkoutMode === 'backtest' ? (
+          <div className="space-y-2.5 bg-gray-950 border border-cyan-500/30 rounded-xl p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-cyan-300">۱. خرید توکن بک‌تست (پرمیوم بدون انقضا):</span>
+              <span className="text-[10px] font-bold text-gray-400">
+                هر ۱ توکن: <b className="text-white">{formatToman(backtestUnitPrice)}</b>
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setBacktestQtyInput(String(Math.max(1, parsedBacktestQty - 1)))}
+                className="w-9 h-9 rounded-xl bg-gray-900 hover:bg-gray-800 border border-gray-700 text-white font-bold text-sm"
+              >
+                −
+              </button>
+              <input
+                dir="ltr"
+                type="number"
+                min="1"
+                max="10000"
+                value={backtestQtyInput}
+                onChange={(e) => setBacktestQtyInput(e.target.value)}
+                onBlur={() => setBacktestQtyInput(String(parsedBacktestQty))}
+                className="flex-1 h-9 bg-gray-900 border border-cyan-500/40 rounded-xl px-3 text-center font-mono text-sm font-extrabold text-white outline-none focus:border-cyan-400"
+              />
+              <button
+                type="button"
+                onClick={() => setBacktestQtyInput(String(Math.min(10000, parsedBacktestQty + 1)))}
+                className="w-9 h-9 rounded-xl bg-gray-900 hover:bg-gray-800 border border-gray-700 text-white font-bold text-sm"
+              >
+                +
+              </button>
+            </div>
+
+            <div dir="ltr" className="grid grid-cols-4 gap-1.5">
+              {[10, 25, 50, 100].map((presetQty) => (
+                <button
+                  key={presetQty}
+                  type="button"
+                  onClick={() => setBacktestQtyInput(String(presetQty))}
+                  className={`py-1.5 rounded-lg text-[11px] font-mono font-bold border transition-colors ${
+                    parsedBacktestQty === presetQty
+                      ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                      : 'bg-gray-900 border-gray-800 text-gray-400 hover:text-white'
+                  }`}
+                >
+                  {presetQty}x
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between pt-2 border-t border-gray-800/80 text-xs">
+              <span className="text-gray-400">مبلغ قابل پرداخت ({parsedBacktestQty} عدد):</span>
+              <span className="text-sm font-extrabold text-emerald-400">{formatToman(backtestTotalPrice)}</span>
             </div>
           </div>
         ) : (
@@ -358,6 +479,8 @@ export default function VipUpgradeModal({
                 ? 'bg-gray-800 text-gray-500 cursor-not-allowed'
                 : checkoutMode === 'tokens'
                 ? 'bg-violet-600 hover:bg-violet-500 text-white shadow-lg shadow-violet-500/25'
+                : checkoutMode === 'backtest'
+                ? 'bg-cyan-600 hover:bg-cyan-500 text-white shadow-lg shadow-cyan-500/25'
                 : 'bg-amber-500 hover:bg-amber-400 text-gray-950 shadow-lg shadow-amber-500/20'
             }`}
           >
@@ -365,6 +488,8 @@ export default function VipUpgradeModal({
               ? 'در حال ارسال فیش...'
               : checkoutMode === 'tokens'
               ? `ثبت فیش خرید ${activePack.tokens} توکن AI`
+              : checkoutMode === 'backtest'
+              ? `ثبت فیش خرید ${parsedBacktestQty} توکن بک‌تست (${formatToman(backtestTotalPrice)})`
               : `ارسال فیش پلن ${selectedPlan} ماهه`}
           </button>
         </div>
@@ -379,6 +504,8 @@ export default function VipUpgradeModal({
                   <span className="text-gray-300">
                     {p.paymentType === 'PAYMENT_TYPE_AI_TOKENS'
                       ? `🪙 بسته ${p.tokenAmount} توکن AI`
+                      : p.paymentType === 'PAYMENT_TYPE_BACKTEST_TOKENS'
+                      ? `🧪 خرید ${p.tokenAmount} توکن بک‌تست`
                       : `👑 پلن ${p.planDuration} ماهه${p.tokenAmount ? ` (+${p.tokenAmount} توکن)` : ''}`}{' '}
                     • <span className="font-mono text-gray-500">{p.createdAt}</span>
                   </span>

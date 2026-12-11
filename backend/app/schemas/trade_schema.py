@@ -135,6 +135,7 @@ class BacktestResponseSchema(CamelModel):
     max_drawdown_pct: float
     profit_factor: float
     daily_free_backtests: int = 3
+    premium_backtest_tokens: int = 0
     is_mock: bool = True
 
 

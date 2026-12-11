@@ -262,22 +262,29 @@ async def run_strategy_backtest(
     current_user: AuthenticatedUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Deducts from daily_free_backtests (403 if 0) and queues execution behind an asyncio.Semaphore(2)."""
+    """Deducts daily_free_backtests first, then premium_backtest_tokens (403 if both 0) behind Semaphore(2)."""
     from app.api.v1.ai import _ensure_and_lock_user, sync_user_daily_tokens
 
     repo, db_user = await _ensure_and_lock_user(db, current_user)
     await sync_user_daily_tokens(db, db_user)
 
-    remaining = int(getattr(db_user, "daily_free_backtests", 0) or 0)
-    if remaining <= 0:
+    daily_rem = max(0, int(getattr(db_user, "daily_free_backtests", 0) or 0))
+    premium_rem = max(0, int(getattr(db_user, "premium_backtest_tokens", 0) or 0))
+    if daily_rem > 0:
+        db_user.daily_free_backtests = daily_rem - 1
+        deducted_pool = "daily"
+    elif premium_rem > 0:
+        db_user.premium_backtest_tokens = premium_rem - 1
+        deducted_pool = "premium"
+    else:
         raise HTTPException(
             status_code=403,
-            detail="سهمیه رایگان روزانه بک‌تست شما به پایان رسیده است.",
+            detail="سهمیه رایگان روزانه و توکن‌های بک‌تست شما به پایان رسیده است.",
         )
 
-    db_user.daily_free_backtests = remaining - 1
     await db.commit()
-    updated_remaining = int(db_user.daily_free_backtests)
+    updated_daily = max(0, int(getattr(db_user, "daily_free_backtests", 0) or 0))
+    updated_premium = max(0, int(getattr(db_user, "premium_backtest_tokens", 0) or 0))
 
     try:
         async with _backtest_semaphore:
@@ -300,7 +307,10 @@ async def run_strategy_backtest(
     except Exception:
         refund_user = await repo.get_by_id_for_update(current_user.id)
         if refund_user is not None:
-            refund_user.daily_free_backtests = int(getattr(refund_user, "daily_free_backtests", 0) or 0) + 1
+            if deducted_pool == "daily":
+                refund_user.daily_free_backtests = int(getattr(refund_user, "daily_free_backtests", 0) or 0) + 1
+            else:
+                refund_user.premium_backtest_tokens = int(getattr(refund_user, "premium_backtest_tokens", 0) or 0) + 1
             await db.commit()
         raise
 
@@ -316,7 +326,8 @@ async def run_strategy_backtest(
         net_profit_pct=net_profit_pct,
         max_drawdown_pct=max_drawdown_pct,
         profit_factor=profile["pf"],
-        daily_free_backtests=updated_remaining,
+        daily_free_backtests=updated_daily,
+        premium_backtest_tokens=updated_premium,
         is_mock=True,
     )
 

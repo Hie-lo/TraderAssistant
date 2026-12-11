@@ -56,6 +56,7 @@ async def ensure_schema_columns(conn: AsyncConnection) -> None:
         if "premium_ai_tokens" not in pg_user_cols:
             await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS premium_ai_tokens INTEGER NOT NULL DEFAULT 0"))
             await conn.execute(text("UPDATE users SET premium_ai_tokens = COALESCE(ai_tokens, 0) WHERE premium_ai_tokens = 0 AND COALESCE(ai_tokens, 0) > 0"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS premium_backtest_tokens INTEGER NOT NULL DEFAULT 0"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_free_token_reset DATE NOT NULL DEFAULT CURRENT_DATE"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS has_accepted_tos BOOLEAN NOT NULL DEFAULT FALSE"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_restricted BOOLEAN NOT NULL DEFAULT FALSE"))
@@ -102,6 +103,8 @@ async def ensure_schema_columns(conn: AsyncConnection) -> None:
                 await conn.execute(text("ALTER TABLE users ADD COLUMN premium_ai_tokens INTEGER NOT NULL DEFAULT 0"))
                 if "ai_tokens" in col_names:
                     await conn.execute(text("UPDATE users SET premium_ai_tokens = COALESCE(ai_tokens, 0) WHERE COALESCE(ai_tokens, 0) > 0"))
+            if "premium_backtest_tokens" not in col_names:
+                await conn.execute(text("ALTER TABLE users ADD COLUMN premium_backtest_tokens INTEGER NOT NULL DEFAULT 0"))
             if "last_free_token_reset" not in col_names:
                 await conn.execute(text("ALTER TABLE users ADD COLUMN last_free_token_reset DATE"))
                 await conn.execute(text("UPDATE users SET last_free_token_reset = CURRENT_DATE WHERE last_free_token_reset IS NULL"))

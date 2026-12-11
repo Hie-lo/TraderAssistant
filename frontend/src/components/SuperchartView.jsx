@@ -291,18 +291,26 @@ const TIMEFRAME_STORAGE_KEY = 'superchart_active_timeframe_v1';
 const CHART_VIEW_STATE_KEY = 'chart_view_state';
 const DEFAULT_BAR_SPACE = 6;
 
-const readChartViewState = (sym) => {
+const getChartViewKey = (sym, tf) =>
+  `${String(sym || 'BTCUSDT').trim().toUpperCase()}_${String(tf || '15m').trim()}`;
+
+const readChartViewState = (sym, tf) => {
   const saved = safeReadJson(CHART_VIEW_STATE_KEY, null);
   if (!saved || typeof saved !== 'object') {
-    return { barSpace: DEFAULT_BAR_SPACE, offsetRightDistance: null };
+    return { barSpace: DEFAULT_BAR_SPACE, offsetRightDistance: null, rightVisibleTimestamp: null };
   }
-  const entry = (sym && saved.bySymbol?.[sym]) || saved;
+  const viewKey = getChartViewKey(sym, tf);
+  const entry = saved.byView?.[viewKey] || (sym && saved.bySymbol?.[sym]) || saved;
   const rawBar = typeof entry?.barSpace === 'number' ? entry.barSpace : entry?.barSpace?.bar;
   const barSpace = Number.isFinite(rawBar) && rawBar > 1 ? rawBar : DEFAULT_BAR_SPACE;
   const offsetRightDistance = Number.isFinite(entry?.offsetRightDistance)
     ? entry.offsetRightDistance
     : null;
-  return { barSpace, offsetRightDistance };
+  const rightVisibleTimestamp =
+    Number.isFinite(entry?.rightVisibleTimestamp) && entry.rightVisibleTimestamp > 0
+      ? entry.rightVisibleTimestamp
+      : null;
+  return { barSpace, offsetRightDistance, rightVisibleTimestamp };
 };
 
 const safeReadStorage = (key, fallback = '') => {
@@ -574,6 +582,8 @@ const SuperchartView = ({
   const timeframeMenuRef = useRef(null);
   const viewSaveTimerRef = useRef(null);
   const isRestoringViewRef = useRef(false);
+  const restoredKeyRef = useRef(null);
+  const persistViewStateRef = useRef(null);
   const [isBacktestOpen, setIsBacktestOpen] = useState(false);
   const [btCapital, setBtCapital] = useState('1000');
   const [btLeverage, setBtLeverage] = useState(10);
@@ -591,6 +601,7 @@ const SuperchartView = ({
     result: btResult,
     error: btStoreError,
     dailyFreeBacktests,
+    premiumBacktestTokens,
     customStrategy,
     strategyFailCount,
     runBacktest: runGlobalBacktest,
@@ -652,6 +663,9 @@ const SuperchartView = ({
 
   const symbolRef = useRef(symbol);
   symbolRef.current = symbol;
+
+  const timeframeRef = useRef(timeframe);
+  timeframeRef.current = timeframe;
 
   const isCssRotatedRef = useRef(isCssRotated);
   isCssRotatedRef.current = isCssRotated;
@@ -878,7 +892,7 @@ const SuperchartView = ({
     chart.setPaneOptions({ dragEnabled: true, minHeight: 44 });
 
     // Apply default zoomed-out barSpace (6) or saved view state immediately on init
-    const initialView = readChartViewState(symbolRef.current);
+    const initialView = readChartViewState(symbolRef.current, timeframeRef.current);
     isRestoringViewRef.current = true;
     try {
       chart.setBarSpace?.(initialView.barSpace ?? DEFAULT_BAR_SPACE);
@@ -886,26 +900,51 @@ const SuperchartView = ({
       isRestoringViewRef.current = false;
     }
 
-    const persistViewStateNow = () => {
+    const persistViewStateNow = (symOverride = null, tfOverride = null) => {
       const activeChart = chartRef.current;
       if (!activeChart || isRestoringViewRef.current) return;
+      const dataList = activeChart.getDataList?.() || [];
+      if (dataList.length === 0) return;
+
+      const targetSym = symOverride || symbolRef.current;
+      const targetTf = tfOverride || timeframeRef.current;
+      const targetKey = getChartViewKey(targetSym, targetTf);
+      if (restoredKeyRef.current !== targetKey) return;
+
       const rawSpace = activeChart.getBarSpace?.();
       const barSpace = typeof rawSpace === 'number' ? rawSpace : Number(rawSpace?.bar);
       const offsetRightDistance = Number(activeChart.getOffsetRightDistance?.());
       if (!Number.isFinite(barSpace) || barSpace <= 0) return;
 
+      const range = activeChart.getVisibleRange?.();
+      let rightVisibleTimestamp = null;
+      if (range && Number.isFinite(range.to)) {
+        const rightIdx = Math.min(dataList.length - 1, Math.max(0, Math.round(range.to) - 1));
+        const ts = Number(dataList[rightIdx]?.timestamp);
+        if (Number.isFinite(ts) && ts > 0) {
+          rightVisibleTimestamp = ts;
+        }
+      }
+
       const existing = safeReadJson(CHART_VIEW_STATE_KEY, {});
       const bySymbol = existing && typeof existing.bySymbol === 'object' ? { ...existing.bySymbol } : {};
+      const byView = existing && typeof existing.byView === 'object' ? { ...existing.byView } : {};
       const snapshot = {
         barSpace: Number(barSpace.toFixed(3)),
         offsetRightDistance: Number.isFinite(offsetRightDistance) ? Number(offsetRightDistance.toFixed(2)) : 0,
+        rightVisibleTimestamp,
       };
-      bySymbol[symbolRef.current] = snapshot;
+      bySymbol[targetSym] = snapshot;
+      byView[targetKey] = snapshot;
       safeWriteJson(CHART_VIEW_STATE_KEY, {
         ...snapshot,
+        symbol: targetSym,
+        timeframe: targetTf,
         bySymbol,
+        byView,
       });
     };
+    persistViewStateRef.current = persistViewStateNow;
 
     const schedulePersistViewState = () => {
       if (isRestoringViewRef.current) return;
@@ -951,6 +990,7 @@ const SuperchartView = ({
         viewSaveTimerRef.current = null;
       }
       persistViewStateNow();
+      persistViewStateRef.current = null;
       persistDrawingsForCurrentSymbol();
       setIsChartReady(false);
       window.cancelAnimationFrame(sepInitRaf);
@@ -1154,18 +1194,39 @@ const SuperchartView = ({
             restoreDrawingsForSymbol(symbol);
             syncSeparatorHandles();
 
-            const savedView = readChartViewState(symbol);
-            isRestoringViewRef.current = true;
-            window.requestAnimationFrame(() => {
-              try {
-                chartRef.current?.setBarSpace?.(savedView.barSpace ?? DEFAULT_BAR_SPACE);
-                if (savedView.offsetRightDistance !== null) {
-                  chartRef.current?.setOffsetRightDistance?.(savedView.offsetRightDistance);
+            const targetViewKey = getChartViewKey(symbol, timeframe);
+            if (restoredKeyRef.current !== targetViewKey) {
+              const savedView = readChartViewState(symbol, timeframe);
+              isRestoringViewRef.current = true;
+              window.requestAnimationFrame(() => {
+                try {
+                  const activeChart = chartRef.current;
+                  if (!activeChart || !isEffectActive) return;
+                  activeChart.setBarSpace?.(savedView.barSpace ?? DEFAULT_BAR_SPACE);
+
+                  const currentList = activeChart.getDataList?.() || [];
+                  const lastTs = Number(currentList[currentList.length - 1]?.timestamp);
+                  const hasSavedRightDist =
+                    savedView.offsetRightDistance !== null && savedView.offsetRightDistance > 0;
+
+                  if (
+                    savedView.rightVisibleTimestamp &&
+                    Number.isFinite(lastTs) &&
+                    savedView.rightVisibleTimestamp < lastTs &&
+                    typeof activeChart.scrollToTimestamp === 'function'
+                  ) {
+                    activeChart.scrollToTimestamp(savedView.rightVisibleTimestamp, 0);
+                  } else if (hasSavedRightDist) {
+                    activeChart.setOffsetRightDistance?.(savedView.offsetRightDistance);
+                  } else if (savedView.offsetRightDistance === 0) {
+                    activeChart.setOffsetRightDistance?.(0);
+                  }
+                } finally {
+                  restoredKeyRef.current = targetViewKey;
+                  isRestoringViewRef.current = false;
                 }
-              } finally {
-                isRestoringViewRef.current = false;
-              }
-            });
+              });
+            }
           }
         } catch (err) {
           if (!isEffectActive || controller.signal.aborted || err?.name === 'AbortError') return;
@@ -1223,6 +1284,8 @@ const SuperchartView = ({
     chart.setPeriod(tfMeta.period);
 
     return () => {
+      persistViewStateRef.current?.(symbol, timeframe);
+      restoredKeyRef.current = null;
       isEffectActive = false;
       chartStreamManager.setHasInitialData(false);
       if (retryTimer) window.clearTimeout(retryTimer);
@@ -1531,7 +1594,10 @@ const SuperchartView = ({
       setBtLocalError(t('superchart.backtest.invalidCapital'));
       return;
     }
-    if (typeof dailyFreeBacktests === 'number' && dailyFreeBacktests <= 0) {
+    const totalAvailableBacktests =
+      (typeof dailyFreeBacktests === 'number' ? dailyFreeBacktests : 0) +
+      (typeof premiumBacktestTokens === 'number' ? premiumBacktestTokens : 0);
+    if (typeof dailyFreeBacktests === 'number' && totalAvailableBacktests <= 0) {
       setBtLocalError(t('superchart.backtest.quotaExhausted'));
       return;
     }
@@ -1788,7 +1854,9 @@ const SuperchartView = ({
   const renderBacktestPanelBody = () => {
     const isPositive = Number(btResult?.netProfit ?? 0) >= 0;
     const btError = btLocalError || btStoreError;
-    const remainingBacktests = typeof dailyFreeBacktests === 'number' ? dailyFreeBacktests : 3;
+    const remainingDaily = typeof dailyFreeBacktests === 'number' ? dailyFreeBacktests : 3;
+    const remainingPremium = typeof premiumBacktestTokens === 'number' ? premiumBacktestTokens : 0;
+    const remainingTotal = remainingDaily + remainingPremium;
     return (
       <div dir="rtl" className="flex flex-col h-full min-h-0">
         <div className="shrink-0 px-4 py-3 border-b border-gray-800/90 flex items-center justify-between gap-2 bg-gray-950/90">
@@ -1807,8 +1875,23 @@ const SuperchartView = ({
                 {symbol} · {timeframe}
               </bdi>
             </p>
-            <div className="mt-1.5 inline-flex items-center px-2 py-0.5 rounded-md bg-gray-900 border border-gray-800 text-[10px] font-bold text-emerald-300">
-              {t('superchart.backtest.dailyQuota', { count: remainingBacktests })}
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <div className="inline-flex items-center px-2 py-0.5 rounded-md bg-gray-900 border border-gray-800 text-[10px] font-bold text-emerald-300">
+                {t('superchart.backtest.dailyQuota', {
+                  total: remainingTotal,
+                  daily: remainingDaily,
+                  premium: remainingPremium,
+                })}
+              </div>
+              {onOpenVipModal && (
+                <button
+                  type="button"
+                  onClick={() => onOpenVipModal('backtest')}
+                  className="px-2 py-0.5 rounded-md bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-[10px] font-bold text-cyan-300 transition-colors"
+                >
+                  {t('superchart.backtest.buyBacktestTokensBtn')}
+                </button>
+              )}
             </div>
           </div>
           <button

@@ -97,6 +97,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     },
     "ai_daily_free_limit": 3,
     "vip_bundle_tokens": 30,
+    "vip_backtest_tokens_bonus": 30,
+    "backtest_token_unit_price": 5000,
     "vip_bundled_ai_tokens": {
         "1": 30,
         "3": 30,

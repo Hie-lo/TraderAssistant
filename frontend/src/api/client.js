@@ -516,7 +516,13 @@ export const api = {
     return `${proto}//${window.location.host}/api/v1/market/stream?${params.toString()}`;
   },
 
-  submitVipPayment: async (planDuration, file, paymentType = "VIP_SUBSCRIPTION", tokenPackId = null) => {
+  submitVipPayment: async (
+    planDuration,
+    file,
+    paymentType = "VIP_SUBSCRIPTION",
+    tokenPackId = null,
+    quantity = null
+  ) => {
     const uploadFile = await compressImageForUpload(file);
     const formData = new FormData();
     formData.append("payment_type", paymentType);
@@ -525,6 +531,9 @@ export const api = {
     }
     if (tokenPackId !== null && tokenPackId !== undefined) {
       formData.append("token_pack_id", String(tokenPackId));
+    }
+    if (quantity !== null && quantity !== undefined) {
+      formData.append("quantity", String(quantity));
     }
     formData.append("file", uploadFile);
     return request("/api/v1/payments", {

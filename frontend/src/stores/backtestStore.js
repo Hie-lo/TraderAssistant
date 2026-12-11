@@ -8,6 +8,7 @@ const initialState = {
   error: null,
   lastParams: null,
   dailyFreeBacktests: null,
+  premiumBacktestTokens: 0,
   completionToast: null,
   customStrategy: null,
   strategyFailCount: 0,
@@ -43,6 +44,19 @@ export const backtestStore = {
   setDailyFreeBacktests: (count) => {
     if (typeof count === 'number' && Number.isFinite(count)) {
       setState({ dailyFreeBacktests: Math.max(0, count) });
+    }
+  },
+
+  setBacktestQuotas: ({ dailyFreeBacktests, premiumBacktestTokens } = {}) => {
+    const patch = {};
+    if (typeof dailyFreeBacktests === 'number' && Number.isFinite(dailyFreeBacktests)) {
+      patch.dailyFreeBacktests = Math.max(0, dailyFreeBacktests);
+    }
+    if (typeof premiumBacktestTokens === 'number' && Number.isFinite(premiumBacktestTokens)) {
+      patch.premiumBacktestTokens = Math.max(0, premiumBacktestTokens);
+    }
+    if (Object.keys(patch).length > 0) {
+      setState(patch);
     }
   },
 
@@ -97,12 +111,17 @@ export const backtestStore = {
         typeof res?.dailyFreeBacktests === 'number'
           ? Math.max(0, res.dailyFreeBacktests)
           : state.dailyFreeBacktests;
+      const nextPremium =
+        typeof res?.premiumBacktestTokens === 'number'
+          ? Math.max(0, res.premiumBacktestTokens)
+          : state.premiumBacktestTokens;
 
       setState({
         isRunning: false,
         result: res,
         error: null,
         dailyFreeBacktests: nextQuota,
+        premiumBacktestTokens: nextPremium,
         completionToast: {
           id: Date.now(),
           message: t('superchart.backtest.readyToast'),
@@ -115,10 +134,12 @@ export const backtestStore = {
     } catch (err) {
       const errMsg = err?.message || t('superchart.backtest.error');
       const nextQuota = err?.status === 403 ? 0 : state.dailyFreeBacktests;
+      const nextPremium = err?.status === 403 ? 0 : state.premiumBacktestTokens;
       setState({
         isRunning: false,
         error: errMsg,
         dailyFreeBacktests: nextQuota,
+        premiumBacktestTokens: nextPremium,
         completionToast: {
           id: Date.now(),
           message: errMsg,
@@ -142,6 +163,7 @@ export const useBacktestStore = () => {
     ...snapshot,
     runBacktest: backtestStore.runBacktest,
     setDailyFreeBacktests: backtestStore.setDailyFreeBacktests,
+    setBacktestQuotas: backtestStore.setBacktestQuotas,
     dismissCompletionToast: backtestStore.dismissCompletionToast,
     clearError: backtestStore.clearError,
     setCustomStrategy: backtestStore.setCustomStrategy,

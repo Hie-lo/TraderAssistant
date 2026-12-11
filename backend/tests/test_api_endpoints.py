@@ -1436,6 +1436,53 @@ async def test_trade_backtest_placeholder():
             )
             assert r_exhausted.status_code == 403
 
+            # Admin updates unit price & credits premium_backtest_tokens via payment approval
+            app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+                id=111111111, first_name="Admin", role="ADMIN"
+            )
+            r_cfg = await ac.put(
+                "/api/v1/admin/ai-settings",
+                json={"aiDailyFreeLimit": 3, "vipBundleTokens": 30, "backtestTokenUnitPrice": 7000, "vipBacktestTokensBonus": 30},
+            )
+            assert r_cfg.status_code == 200
+            assert r_cfg.json()["backtestTokenUnitPrice"] == 7000
+
+            app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+                id=uid_bt, first_name="Backtester", role="USER"
+            )
+            import io
+            from PIL import Image
+            img_buf = io.BytesIO()
+            Image.new("RGB", (20, 20), color=(255, 215, 0)).save(img_buf, format="PNG")
+            img_buf.seek(0)
+            r_buy_bt = await ac.post(
+                "/api/v1/payments",
+                data={"payment_type": "PAYMENT_TYPE_BACKTEST_TOKENS", "quantity": "2"},
+                files={"file": ("receipt.png", img_buf.getvalue(), "image/png")},
+            )
+            assert r_buy_bt.status_code == 201
+            assert r_buy_bt.json()["totalPrice"] == 14000
+            bt_payment_id = r_buy_bt.json()["payment"]["id"]
+
+            app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+                id=111111111, first_name="Admin", role="ADMIN"
+            )
+            r_bt_app = await ac.post(f"/api/v1/admin/payments/{bt_payment_id}/approve")
+            assert r_bt_app.status_code == 200
+            assert r_bt_app.json()["premiumBacktestTokens"] == 2
+
+            # Daily is 0, so next backtest deducts from premiumBacktestTokens (2 -> 1)
+            app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+                id=uid_bt, first_name="Backtester", role="USER"
+            )
+            r_prem_use = await ac.post(
+                "/api/v1/trade/backtest",
+                json={"initialCapital": 1000, "leverage": 10, "strategy": "RSI Oversold"},
+            )
+            assert r_prem_use.status_code == 200
+            assert r_prem_use.json()["dailyFreeBacktests"] == 0
+            assert r_prem_use.json()["premiumBacktestTokens"] == 1
+
             # Admin updates daily_free_backtests independently via /admin/users/{id}/tokens
             app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
                 id=111111111, first_name="Admin", role="ADMIN"
@@ -1454,7 +1501,9 @@ async def test_trade_backtest_placeholder():
             assert bad.status_code == 422
     finally:
         app.dependency_overrides.pop(get_current_user, None)
+        from app.models.payment import Payment
         async with AsyncSessionLocal() as session:
+            await session.execute(delete(Payment).where(Payment.user_id == uid_bt))
             await session.execute(delete(User).where(User.id == uid_bt))
             await session.commit()
 

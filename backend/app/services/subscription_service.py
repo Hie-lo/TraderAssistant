@@ -7,7 +7,7 @@ from app.core.dynamic_config import DynamicConfig
 from app.core.exceptions import BusinessValidationError, NotFoundError
 from app.core.logger import logger
 from app.core.security import TokenRevocationStore
-from app.models.payment import Payment, PAYMENT_TYPE_VIP, PAYMENT_TYPE_AI_TOKENS
+from app.models.payment import Payment, PAYMENT_TYPE_VIP, PAYMENT_TYPE_AI_TOKENS, PAYMENT_TYPE_BACKTEST_TOKENS
 from app.models.system import TokenPlan
 from app.models.user import User
 from app.repositories.payment_repo import PaymentRepository
@@ -21,12 +21,22 @@ class SubscriptionService:
 
     VALID_PLANS = (1, 3, 6)
     VIP_GIFT_PREMIUM_TOKENS = 30
+    VIP_GIFT_BACKTEST_TOKENS = 30
+    DEFAULT_BACKTEST_TOKEN_UNIT_PRICE = 5000
     DEFAULT_BUNDLED_TOKENS = {"1": 30, "3": 30, "6": 30}
     DEFAULT_TOKEN_PACKS = {
         "50": {"id": "50", "tokens": 50, "price": 120000, "label": "بسته ۵۰ توکن AI"},
         "100": {"id": "100", "tokens": 100, "price": 210000, "label": "بسته ۱۰۰ توکن AI"},
         "250": {"id": "250", "tokens": 250, "price": 450000, "label": "بسته ۲۵۰ توکن AI"},
     }
+
+    @classmethod
+    def get_backtest_token_unit_price(cls) -> int:
+        return max(100, int(DynamicConfig.get("backtest_token_unit_price", cls.DEFAULT_BACKTEST_TOKEN_UNIT_PRICE) or cls.DEFAULT_BACKTEST_TOKEN_UNIT_PRICE))
+
+    @classmethod
+    def get_vip_backtest_tokens_bonus(cls) -> int:
+        return max(0, int(DynamicConfig.get("vip_backtest_tokens_bonus", cls.VIP_GIFT_BACKTEST_TOKENS) or 0))
 
     @classmethod
     def get_vip_public_config(cls) -> Dict[str, Any]:
@@ -40,19 +50,25 @@ class SubscriptionService:
             "vipPrices": prices,
             "vipBundleTokens": base_bundle,
             "vipBundledAiTokens": bundled,
+            "vipBacktestTokensBonus": cls.get_vip_backtest_tokens_bonus(),
+            "backtestTokenUnitPrice": cls.get_backtest_token_unit_price(),
             "aiTokenPacks": packs,
         }
 
     @classmethod
     def serialize_payment(cls, p: Payment, user: Optional[User] = None) -> Dict[str, Any]:
+        pay_type = getattr(p, "payment_type", PAYMENT_TYPE_VIP) or PAYMENT_TYPE_VIP
+        qty = int(getattr(p, "token_amount", 0) or 0)
+        computed_total = qty * cls.get_backtest_token_unit_price() if pay_type == PAYMENT_TYPE_BACKTEST_TOKENS else None
         return {
             "id": p.id,
             "userId": p.user_id,
             "username": user.username if user else None,
             "firstName": user.first_name if user else f"User {p.user_id}",
-            "paymentType": getattr(p, "payment_type", PAYMENT_TYPE_VIP) or PAYMENT_TYPE_VIP,
+            "paymentType": pay_type,
             "planDuration": p.plan_duration,
-            "tokenAmount": int(getattr(p, "token_amount", 0) or 0),
+            "tokenAmount": qty,
+            "computedTotalPrice": computed_total,
             "receiptImageUrl": p.receipt_image_url,
             "status": p.status,
             "createdAt": p.created_at.strftime("%Y-%m-%d %H:%M") if p.created_at else "",
@@ -67,6 +83,7 @@ class SubscriptionService:
         file_bytes: bytes,
         payment_type: str = PAYMENT_TYPE_VIP,
         token_pack_id: Optional[str] = None,
+        quantity: Optional[int] = None,
     ) -> Payment:
         if not file_bytes:
             raise BusinessValidationError("تصویر فیش واریزی ارسال نشده است.")
@@ -83,6 +100,17 @@ class SubscriptionService:
                 if not pack or int(pack.get("tokens", 0)) <= 0:
                     raise BusinessValidationError("بسته توکن انتخابی معتبر نیست.")
                 token_amount = int(pack["tokens"])
+            stored_duration = 0
+        elif norm_type == PAYMENT_TYPE_BACKTEST_TOKENS:
+            try:
+                qty = int(quantity or 0)
+            except (TypeError, ValueError) as exc:
+                raise BusinessValidationError("تعداد توکن بک‌تست نامعتبر است.") from exc
+            if qty < 1 or qty > 10000:
+                raise BusinessValidationError("تعداد توکن بک‌تست باید بین ۱ تا ۱۰,۰۰۰ عدد باشد.")
+            # Strict backend calculation: price is never accepted from the client
+            _ = qty * cls.get_backtest_token_unit_price()
+            token_amount = qty
             stored_duration = 0
         elif norm_type == PAYMENT_TYPE_VIP:
             dur = int(plan_duration or 0)
@@ -131,6 +159,7 @@ class SubscriptionService:
 
         pay_type = getattr(payment, "payment_type", PAYMENT_TYPE_VIP) or PAYMENT_TYPE_VIP
         credited_tokens = 0
+        credited_backtests = 0
         now = datetime.now(timezone.utc)
 
         if pay_type == PAYMENT_TYPE_AI_TOKENS:
@@ -139,6 +168,11 @@ class SubscriptionService:
                 raise BusinessValidationError("مقدار توکن بسته نامعتبر است.")
             user.premium_ai_tokens = int(getattr(user, "premium_ai_tokens", 0) or 0) + credited_tokens
             user.ai_tokens = user.premium_ai_tokens
+        elif pay_type == PAYMENT_TYPE_BACKTEST_TOKENS:
+            credited_backtests = max(0, int(getattr(payment, "token_amount", 0) or 0))
+            if credited_backtests <= 0:
+                raise BusinessValidationError("تعداد توکن بک‌تست نامعتبر است.")
+            user.premium_backtest_tokens = int(getattr(user, "premium_backtest_tokens", 0) or 0) + credited_backtests
         else:
             current_end = user.subscription_end_date
             if current_end and current_end.tzinfo is None:
@@ -152,6 +186,10 @@ class SubscriptionService:
             credited_tokens = cls.VIP_GIFT_PREMIUM_TOKENS
             user.premium_ai_tokens = int(getattr(user, "premium_ai_tokens", 0) or 0) + credited_tokens
             user.ai_tokens = user.premium_ai_tokens
+
+            credited_backtests = cls.get_vip_backtest_tokens_bonus()
+            if credited_backtests > 0:
+                user.premium_backtest_tokens = int(getattr(user, "premium_backtest_tokens", 0) or 0) + credited_backtests
 
         payment.status = "APPROVED"
         await session.commit()
@@ -167,20 +205,26 @@ class SubscriptionService:
                 "payment_type": pay_type,
                 "plan_duration": payment.plan_duration,
                 "credited_ai_tokens": credited_tokens,
+                "credited_backtest_tokens": credited_backtests,
                 "premium_ai_tokens": user.premium_ai_tokens,
+                "premium_backtest_tokens": int(getattr(user, "premium_backtest_tokens", 0) or 0),
                 "new_end_date": user.subscription_end_date.isoformat() if user.subscription_end_date else None,
             },
         )
         logger.info(
-            f"Admin {admin_id} approved payment #{payment.id} ({pay_type}) for user {user.id}: +{credited_tokens} tokens -> balance={user.premium_ai_tokens}"
+            f"Admin {admin_id} approved payment #{payment.id} ({pay_type}) for user {user.id}: "
+            f"+{credited_tokens} AI, +{credited_backtests} Backtest"
         )
         return {
             "payment": cls.serialize_payment(payment, user),
             "paymentType": pay_type,
             "creditedAiTokens": credited_tokens,
+            "creditedBacktestTokens": credited_backtests,
             "aiTokens": int(user.premium_ai_tokens or 0),
             "premiumAiTokens": int(user.premium_ai_tokens or 0),
             "dailyFreeAiTokens": int(getattr(user, "daily_free_ai_tokens", 3) or 0),
+            "dailyFreeBacktests": int(getattr(user, "daily_free_backtests", 3) or 0),
+            "premiumBacktestTokens": int(getattr(user, "premium_backtest_tokens", 0) or 0),
             "subscriptionEndDate": user.subscription_end_date.isoformat() if user.subscription_end_date else None,
             "userRole": user.role,
         }
@@ -284,10 +328,15 @@ class SubscriptionService:
             raise BusinessValidationError("عملیات VIP نامعتبر است.")
 
         gifted_tokens = 0
+        gifted_backtests = 0
         if new_role == "VIP" and (action == "add_days" or (action in ("set_date", "set_role") and prev_role != "VIP")):
             gifted_tokens = cls.VIP_GIFT_PREMIUM_TOKENS
             user.premium_ai_tokens = int(getattr(user, "premium_ai_tokens", 0) or 0) + gifted_tokens
             user.ai_tokens = user.premium_ai_tokens
+
+            gifted_backtests = cls.get_vip_backtest_tokens_bonus()
+            if gifted_backtests > 0:
+                user.premium_backtest_tokens = int(getattr(user, "premium_backtest_tokens", 0) or 0) + gifted_backtests
 
         updated = await user_repo.update_vip_subscription(user, new_role, new_end)
         if new_role != prev_role or action in ("revoke", "sub_days", "set_role", "set_date"):
@@ -302,12 +351,14 @@ class SubscriptionService:
                 "exact_date": exact_date,
                 "new_role": new_role,
                 "gifted_premium_tokens": gifted_tokens,
+                "gifted_backtest_tokens": gifted_backtests,
                 "premium_ai_tokens": updated.premium_ai_tokens,
+                "premium_backtest_tokens": int(getattr(updated, "premium_backtest_tokens", 0) or 0),
                 "subscription_end_date": new_end.isoformat() if new_end else None,
             },
         )
         logger.info(
-            f"Admin {admin_id} manual VIP edit ({action}) on user {target_user_id} -> role={new_role}, end={new_end}, +{gifted_tokens} tokens"
+            f"Admin {admin_id} manual VIP edit ({action}) on user {target_user_id} -> role={new_role}, end={new_end}, +{gifted_tokens} AI, +{gifted_backtests} Backtest"
         )
         return updated
 
@@ -319,13 +370,16 @@ class SubscriptionService:
         target_user_id: int,
         amount: Optional[int] = None,
         daily_free_backtests: Optional[int] = None,
+        premium_backtest_tokens: Optional[int] = None,
     ) -> User:
-        if amount is None and daily_free_backtests is None:
+        if amount is None and daily_free_backtests is None and premium_backtest_tokens is None:
             raise BusinessValidationError("حداقل یکی از مقادیر توکن AI یا سهمیه بک‌تست باید ارسال شود.")
         if amount is not None and int(amount) <= 0:
             raise BusinessValidationError("تعداد توکن باید بزرگتر از صفر باشد.")
         if daily_free_backtests is not None and int(daily_free_backtests) < 0:
             raise BusinessValidationError("سهمیه بک‌تست نمی‌تواند منفی باشد.")
+        if premium_backtest_tokens is not None and int(premium_backtest_tokens) <= 0:
+            raise BusinessValidationError("تعداد توکن پریمیوم بک‌تست باید بزرگتر از صفر باشد.")
 
         user_repo = UserRepository(session)
         sys_repo = SystemRepository(session)
@@ -343,6 +397,11 @@ class SubscriptionService:
         if daily_free_backtests is not None:
             user.daily_free_backtests = int(daily_free_backtests)
             audit_details["daily_free_backtests"] = user.daily_free_backtests
+
+        if premium_backtest_tokens is not None:
+            user.premium_backtest_tokens = int(getattr(user, "premium_backtest_tokens", 0) or 0) + int(premium_backtest_tokens)
+            audit_details["added_premium_backtest_tokens"] = int(premium_backtest_tokens)
+            audit_details["premium_backtest_tokens"] = user.premium_backtest_tokens
 
         await session.commit()
         await session.refresh(user)

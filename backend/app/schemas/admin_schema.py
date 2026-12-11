@@ -32,6 +32,7 @@ class AdminUserItemSchema(CamelModel):
     daily_free_ai_tokens: int = 3
     daily_free_backtests: int = 3
     premium_ai_tokens: int = 0
+    premium_backtest_tokens: int = 0
     subscription_end_date: Optional[str] = None
     created_at: str
     last_active_at: str
@@ -59,15 +60,18 @@ class VipSettingsUpdateSchema(CamelModel):
 
 
 class AiEconomySettingsSchema(CamelModel):
-    """Schema for admin updates to dynamic AI daily free quota and VIP token bundles."""
+    """Schema for admin updates to dynamic AI & backtest economy settings."""
     ai_daily_free_limit: int = Field(..., ge=0, le=500)
     vip_bundle_tokens: int = Field(..., ge=0, le=5000)
+    backtest_token_unit_price: Optional[int] = Field(default=None, ge=100, le=100_000_000)
+    vip_backtest_tokens_bonus: Optional[int] = Field(default=None, ge=0, le=5000)
 
 
 class AdminAddTokensSchema(CamelModel):
-    """Schema for manually crediting premium_ai_tokens and/or updating daily_free_backtests."""
+    """Schema for manually crediting premium tokens and/or updating daily_free_backtests."""
     amount: Optional[int] = Field(default=None, gt=0, le=100000)
     daily_free_backtests: Optional[int] = Field(default=None, ge=0, le=10000)
+    premium_backtest_tokens: Optional[int] = Field(default=None, gt=0, le=100000)
 
 
 class BroadcastMessageSchema(CamelModel):

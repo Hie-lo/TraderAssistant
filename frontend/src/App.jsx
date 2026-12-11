@@ -235,6 +235,7 @@ const App = () => {
     completionToast: backtestCompletionToast,
     dismissCompletionToast: dismissBacktestToast,
     setDailyFreeBacktests,
+    setBacktestQuotas,
   } = useBacktestStore();
   const [isDesktopLandscape, setIsDesktopLandscape] = useState(() => {
     if (typeof window === 'undefined') return false;
@@ -401,8 +402,11 @@ const App = () => {
         } else if (typeof data.user?.aiTokens === 'number') {
           setAiTokens(data.user.aiTokens);
         }
-        if (typeof data.user?.dailyFreeBacktests === 'number') {
-          setDailyFreeBacktests(data.user.dailyFreeBacktests);
+        if (typeof data.user?.dailyFreeBacktests === 'number' || typeof data.user?.premiumBacktestTokens === 'number') {
+          setBacktestQuotas({
+            dailyFreeBacktests: data.user.dailyFreeBacktests,
+            premiumBacktestTokens: data.user.premiumBacktestTokens,
+          });
         }
         if (data.appBroadcast !== undefined) {
           setAppBroadcast(data.appBroadcast);
@@ -3512,7 +3516,10 @@ const App = () => {
               if (typeof tokens === 'number') setAiTokens(tokens);
               if (typeof limitVal === 'number') setAiDailyFreeLimit(limitVal);
             }}
-            onOpenVipModal={() => { setVipModalMode('vip'); setIsVipModalOpen(true); }}
+            onOpenVipModal={(mode = 'vip') => {
+              setVipModalMode(typeof mode === 'string' ? mode : 'vip');
+              setIsVipModalOpen(true);
+            }}
             onOpenTokenCheckout={() => { setVipModalMode('tokens'); setIsVipModalOpen(true); }}
             onOpenResilience={() => setActiveTab('resilience')}
             onAddToPortfolio={addCoinToPortfolio}
@@ -3568,10 +3575,16 @@ const App = () => {
         aiTokens={aiTokens}
         initialMode={vipModalMode}
         initialVipConfig={vipConfig}
-        onVipUpdated={(newRole, newEnd, nextTokens) => {
+        onVipUpdated={(newRole, newEnd, nextTokens, nextDailyBacktests, nextPremiumBacktests) => {
           setUserRole(newRole);
           setSubscriptionEndDate(newEnd);
           if (typeof nextTokens === 'number') setAiTokens(nextTokens);
+          if (typeof nextDailyBacktests === 'number' || typeof nextPremiumBacktests === 'number') {
+            setBacktestQuotas({
+              dailyFreeBacktests: nextDailyBacktests,
+              premiumBacktestTokens: nextPremiumBacktests,
+            });
+          }
           if (newRole === 'VIP' || newRole === 'ADMIN') {
             const restored = consumePendingPortfolioFromStorage();
             if (restored) {

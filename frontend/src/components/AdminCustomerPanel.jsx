@@ -50,6 +50,8 @@ export default function AdminCustomerPanel({
   const [price6m, setPrice6m] = useState('1350000');
   const [aiDailyFreeLimit, setAiDailyFreeLimit] = useState('3');
   const [vipBundleTokens, setVipBundleTokens] = useState('30');
+  const [backtestTokenUnitPrice, setBacktestTokenUnitPrice] = useState('5000');
+  const [vipBacktestTokensBonus, setVipBacktestTokensBonus] = useState('30');
   const [savingAiSettings, setSavingAiSettings] = useState(false);
   const [tokenPlans, setTokenPlans] = useState([]);
   const [savingTokenPlans, setSavingTokenPlans] = useState(false);
@@ -95,6 +97,11 @@ export default function AdminCustomerPanel({
       if (aiCfg) {
         setAiDailyFreeLimit(String(aiCfg.aiDailyFreeLimit ?? 3));
         setVipBundleTokens(String(aiCfg.vipBundleTokens ?? 30));
+        setBacktestTokenUnitPrice(String(aiCfg.backtestTokenUnitPrice ?? res.backtestTokenUnitPrice ?? 5000));
+        setVipBacktestTokensBonus(String(aiCfg.vipBacktestTokensBonus ?? res.vipBacktestTokensBonus ?? 30));
+      } else {
+        setBacktestTokenUnitPrice(String(res.backtestTokenUnitPrice ?? 5000));
+        setVipBacktestTokensBonus(String(res.vipBacktestTokensBonus ?? 30));
       }
       if (Array.isArray(plansList) && plansList.length > 0) {
         setTokenPlans(plansList.map((p) => ({ ...p, price: String(p.price) })));
@@ -136,10 +143,15 @@ export default function AdminCustomerPanel({
     try {
       if (approve) {
         const res = await api.approveAdminPayment(paymentId);
-        const tokenNote = res?.creditedAiTokens ? ` (+${res.creditedAiTokens} توکن AI)` : '';
+        const tokenParts = [];
+        if (res?.creditedAiTokens) tokenParts.push(`+${res.creditedAiTokens} توکن AI`);
+        if (res?.creditedBacktestTokens) tokenParts.push(`+${res.creditedBacktestTokens} توکن بک‌تست`);
+        const tokenNote = tokenParts.length > 0 ? ` (${tokenParts.join(' و ')})` : '';
         const msg =
           res?.paymentType === 'PAYMENT_TYPE_AI_TOKENS'
             ? `فیش #${paymentId} تأیید و ${res.creditedAiTokens || 0} توکن AI به حساب کاربر اضافه شد.`
+            : res?.paymentType === 'PAYMENT_TYPE_BACKTEST_TOKENS'
+            ? `فیش #${paymentId} تأیید و ${res.creditedBacktestTokens || 0} توکن بک‌تست به حساب کاربر اضافه شد.`
             : `فیش #${paymentId} تأیید و اشتراک VIP کاربر فعال شد${tokenNote}.`;
         setAdminToast({ type: 'success', msg });
       } else {
@@ -348,10 +360,18 @@ export default function AdminCustomerPanel({
       const res = await api.updateAiSettings({
         aiDailyFreeLimit: Math.max(0, parseInt(aiDailyFreeLimit, 10) || 0),
         vipBundleTokens: Math.max(0, parseInt(vipBundleTokens, 10) || 0),
+        backtestTokenUnitPrice: Math.max(100, parseInt(backtestTokenUnitPrice, 10) || 5000),
+        vipBacktestTokensBonus: Math.max(0, parseInt(vipBacktestTokensBonus, 10) || 0),
       });
       setAiDailyFreeLimit(String(res.aiDailyFreeLimit));
       setVipBundleTokens(String(res.vipBundleTokens));
-      setAdminToast({ type: 'success', msg: 'تنظیمات سهمیه رایگان و توکن هدیه VIP ذخیره شد.' });
+      if (res.backtestTokenUnitPrice !== undefined) {
+        setBacktestTokenUnitPrice(String(res.backtestTokenUnitPrice));
+      }
+      if (res.vipBacktestTokensBonus !== undefined) {
+        setVipBacktestTokensBonus(String(res.vipBacktestTokensBonus));
+      }
+      setAdminToast({ type: 'success', msg: 'تنظیمات سهمیه رایگان، قیمت توکن بک‌تست و هدیه VIP ذخیره شد.' });
     } catch (err) {
       setAdminToast({ type: 'error', msg: err.message || 'خطا در ذخیره تنظیمات هوش مصنوعی' });
     } finally {
@@ -456,10 +476,14 @@ export default function AdminCustomerPanel({
                         <span className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
                           p.paymentType === 'PAYMENT_TYPE_AI_TOKENS'
                             ? 'bg-violet-500/15 text-violet-300'
+                            : p.paymentType === 'PAYMENT_TYPE_BACKTEST_TOKENS'
+                            ? 'bg-cyan-500/15 text-cyan-300'
                             : 'bg-amber-500/15 text-amber-300'
                         }`}>
                           {p.paymentType === 'PAYMENT_TYPE_AI_TOKENS'
                             ? `🪙 بسته ${p.tokenAmount} توکن AI`
+                            : p.paymentType === 'PAYMENT_TYPE_BACKTEST_TOKENS'
+                            ? `🧪 خرید ${p.tokenAmount} توکن بک‌تست${p.computedTotalPrice ? ` (${Number(p.computedTotalPrice).toLocaleString('fa-IR')} تومان)` : ''}`
                             : `👑 پلن ${p.planDuration} ماهه${p.tokenAmount ? ` + ${p.tokenAmount} توکن` : ''}`}
                         </span>
                       </div>
@@ -566,7 +590,7 @@ export default function AdminCustomerPanel({
                         ID: {u.id} • معاملات: {u.tradesCount} • انقضا VIP: {formatDateFa(u.subscriptionEndDate)}
                       </span>
                       <span className="text-[10px] text-violet-300/90 font-mono block mt-0.5">
-                        توکن روزانه: {u.dailyFreeAiTokens ?? 3} • توکن پرمیوم: {u.premiumAiTokens ?? 0}
+                        AI روزانه: {u.dailyFreeAiTokens ?? 3} • AI پرمیوم: {u.premiumAiTokens ?? 0} • بک‌تست روزانه: {u.dailyFreeBacktests ?? 3} • بک‌تست پرمیوم: {u.premiumBacktestTokens ?? 0}
                       </span>
                     </div>
 
@@ -621,7 +645,7 @@ export default function AdminCustomerPanel({
                     نقش فعلی: <b className="text-amber-300">{editingVipUser.role}</b> | انقضا: <b className="text-white">{formatDateFa(editingVipUser.subscriptionEndDate)}</b>
                   </div>
                   <div>
-                    توکن پرمیوم: <b className="text-violet-300 font-mono">{editingVipUser.premiumAiTokens ?? 0}</b> | AI روزانه: <b className="text-emerald-300 font-mono">{editingVipUser.dailyFreeAiTokens ?? 3}</b> | بک‌تست روزانه: <b className="text-amber-300 font-mono">{editingVipUser.dailyFreeBacktests ?? 3}</b>
+                    AI پرمیوم: <b className="text-violet-300 font-mono">{editingVipUser.premiumAiTokens ?? 0}</b> | AI روزانه: <b className="text-emerald-300 font-mono">{editingVipUser.dailyFreeAiTokens ?? 3}</b> | بک‌تست روزانه: <b className="text-amber-300 font-mono">{editingVipUser.dailyFreeBacktests ?? 3}</b> | بک‌تست پرمیوم: <b className="text-cyan-300 font-mono">{editingVipUser.premiumBacktestTokens ?? 0}</b>
                   </div>
                 </div>
 
@@ -924,6 +948,29 @@ export default function AdminCustomerPanel({
                   value={vipBundleTokens}
                   onChange={(e) => setVipBundleTokens(e.target.value)}
                   className="w-full bg-gray-900 border border-gray-700 rounded-xl px-3 py-2 text-xs font-mono text-white outline-none focus:border-violet-500"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] text-cyan-300 font-bold block mb-1">قیمت هر ۱ توکن بک‌تست (تومان)</label>
+                <input
+                  dir="ltr"
+                  type="number"
+                  min="100"
+                  step="500"
+                  value={backtestTokenUnitPrice}
+                  onChange={(e) => setBacktestTokenUnitPrice(e.target.value)}
+                  className="w-full bg-gray-900 border border-cyan-500/40 rounded-xl px-3 py-2 text-xs font-mono text-white outline-none focus:border-cyan-400"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] text-cyan-300 font-bold block mb-1">هدیه توکن بک‌تست در فعال‌سازی VIP</label>
+                <input
+                  dir="ltr"
+                  type="number"
+                  min="0"
+                  value={vipBacktestTokensBonus}
+                  onChange={(e) => setVipBacktestTokensBonus(e.target.value)}
+                  className="w-full bg-gray-900 border border-cyan-500/40 rounded-xl px-3 py-2 text-xs font-mono text-white outline-none focus:border-cyan-400"
                 />
               </div>
             </div>

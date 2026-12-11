@@ -33,6 +33,7 @@ class User(Base):
     daily_free_ai_tokens: Mapped[int] = mapped_column(Integer, default=3, server_default="3", nullable=False)
     daily_free_backtests: Mapped[int] = mapped_column(Integer, default=3, server_default="3", nullable=False)
     premium_ai_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    premium_backtest_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     last_free_token_reset: Mapped[date] = mapped_column(
         Date,
         default=lambda: datetime.now(timezone.utc).date(),

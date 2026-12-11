@@ -19,6 +19,7 @@ class UserProfileSchema(CamelModel):
     daily_free_ai_tokens: int = 3
     daily_free_backtests: int = 3
     premium_ai_tokens: int = 0
+    premium_backtest_tokens: int = 0
     last_free_token_reset: Optional[str] = None
     is_vip: bool = False
     has_accepted_tos: bool = False

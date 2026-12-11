@@ -76,6 +76,7 @@ async def get_initial_bootstrap(
     daily_free = max(0, int(getattr(db_user, "daily_free_ai_tokens", DAILY_FREE_TOKEN_ALLOCATION) or 0))
     daily_backtests = max(0, int(getattr(db_user, "daily_free_backtests", DAILY_FREE_BACKTEST_ALLOCATION) or 0))
     premium_tokens = max(0, int(getattr(db_user, "premium_ai_tokens", 0) or 0))
+    premium_backtests = max(0, int(getattr(db_user, "premium_backtest_tokens", 0) or 0))
     last_reset = getattr(db_user, "last_free_token_reset", None)
     return BootstrapResponseSchema(
         user=UserProfileSchema(
@@ -93,6 +94,7 @@ async def get_initial_bootstrap(
             daily_free_ai_tokens=daily_free,
             daily_free_backtests=daily_backtests,
             premium_ai_tokens=premium_tokens,
+            premium_backtest_tokens=premium_backtests,
             last_free_token_reset=last_reset.isoformat() if last_reset else None,
             ai_free_uses_today=max(0, DAILY_FREE_TOKEN_ALLOCATION - daily_free),
             ai_daily_free_limit=DAILY_FREE_TOKEN_ALLOCATION,
