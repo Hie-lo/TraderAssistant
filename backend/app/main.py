@@ -24,16 +24,12 @@ from app.models.base import Base
 from app.services.market_service import MarketService
 from app.services.alert_service import AlertService
 from app.services.alert_schedules import (
-    CANDLE_CLOSE_TRIGGER,
-    LONDON_OPEN_TRIGGER,
-    NY_OPEN_TRIGGER,
+    get_alerts_global_config,
+    register_alert_scheduler,
+    reschedule_alert_jobs,
 )
 from app.services.notifier import notification_dispatcher
 from app.services.resilience_service import ResilienceService
-from app.services.session_reminders import (
-    dispatch_candle_close_reminders,
-    dispatch_session_open_reminders,
-)
 from app.api.middlewares import GlobalErrorCatcherMiddleware
 from app.api.v1.router import api_v1_router
 from app.api.v1.trades import router as trades_router
@@ -42,7 +38,7 @@ from app.api.v1.payments import router as payments_router
 from app.api.v1.market import connection_manager as market_connection_manager
 from app.bot.loader import bot, dp
 from app.bot.middlewares import BotAccessControlMiddleware
-from app.bot.handlers import user_start, user_alerts, user_screener, admin_panel, alert_callbacks
+from app.bot.handlers import user_start, user_alerts, user_screener, admin_panel, alert_callbacks, admin_alerts_bot
 
 # Ensure storage directories
 os.makedirs(os.path.join(settings.STORAGE_DIR, "charts_auto"), exist_ok=True)
@@ -209,6 +205,7 @@ async def lifespan(app: FastAPI):
     is_scheduler_leader = _acquire_scheduler_leader_lock()
     if is_scheduler_leader:
         await notification_dispatcher.start(shared_bot=bot)
+        register_alert_scheduler(scheduler)
 
         scheduler.add_job(
             periodic_alerts_check_task,
@@ -232,32 +229,11 @@ async def lifespan(app: FastAPI):
             id="global_resilience_scanner",
             replace_existing=True,
         )
-        scheduler.add_job(
-            dispatch_session_open_reminders,
-            trigger=LONDON_OPEN_TRIGGER,
-            args=["london_open"],
-            id="alert_london_open",
-            coalesce=True,
-            misfire_grace_time=300,
-            replace_existing=True,
-        )
-        scheduler.add_job(
-            dispatch_session_open_reminders,
-            trigger=NY_OPEN_TRIGGER,
-            args=["ny_open"],
-            id="alert_ny_open",
-            coalesce=True,
-            misfire_grace_time=300,
-            replace_existing=True,
-        )
-        scheduler.add_job(
-            dispatch_candle_close_reminders,
-            trigger=CANDLE_CLOSE_TRIGGER,
-            id="alert_candle_close",
-            coalesce=True,
-            misfire_grace_time=300,
-            replace_existing=True,
-        )
+
+        async with AsyncSessionLocal() as session:
+            alerts_cfg = await get_alerts_global_config(session)
+        reschedule_alert_jobs(scheduler, alerts_cfg)
+
         if not scheduler.running:
             scheduler.start()
         resilience_warmup_task = asyncio.create_task(refresh_global_resilience_task(app))
@@ -272,6 +248,7 @@ async def lifespan(app: FastAPI):
             dp.include_router(user_alerts.router)
             dp.include_router(user_screener.router)
             dp.include_router(admin_panel.router)
+            dp.include_router(admin_alerts_bot.router)
             dp.include_router(alert_callbacks.router)
             _bot_routers_registered = True
 
@@ -307,6 +284,7 @@ async def lifespan(app: FastAPI):
         bot_polling_task = None
 
     if is_scheduler_leader:
+        register_alert_scheduler(None)
         await notification_dispatcher.stop()
         _release_scheduler_leader_lock()
 

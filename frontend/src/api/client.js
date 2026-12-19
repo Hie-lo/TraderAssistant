@@ -685,4 +685,18 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ key, value: Boolean(value) }),
     }),
+
+  getAdminAlertsConfig: () => request("/api/v1/admin/alerts/config"),
+
+  patchAdminAlertsConfig: (patch) =>
+    request("/api/v1/admin/alerts/config", {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+
+  sendAdminTestAlert: (featureKey) =>
+    request("/api/v1/admin/alerts/test", {
+      method: "POST",
+      body: JSON.stringify({ feature_key: featureKey }),
+    }),
 };

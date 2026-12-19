@@ -1,8 +1,11 @@
 import html
+from typing import Optional
 from aiogram import Router, F
 from aiogram.filters import CommandStart, Command
+from aiogram.fsm.context import FSMContext
 from aiogram.types import Message, CallbackQuery
 from app.core.config import settings
+from app.core.dynamic_config import DynamicConfig
 from app.core.logger import logger
 from app.database.session import AsyncSessionLocal
 from app.repositories.user_repo import UserRepository
@@ -15,7 +18,9 @@ router = Router()
 
 
 @router.message(CommandStart())
-async def handle_start(message: Message):
+async def handle_start(message: Message, state: Optional[FSMContext] = None):
+    if state is not None:
+        await state.clear()
     user = message.from_user
     if not user:
         return
@@ -107,9 +112,10 @@ async def handle_open_admin(query: CallbackQuery):
         await query.answer("⛔ شما به پنل مدیریت دسترسی ندارید.", show_alert=True)
         return
 
+    maint = bool(DynamicConfig.get("maintenance_mode", False))
     await query.message.answer(
         "🛡️ <b>به پنل مدیریت سیستم خوش آمدید:</b>",
-        reply_markup=get_admin_panel_keyboard(maintenance_active=False)
+        reply_markup=get_admin_panel_keyboard(maintenance_active=maint)
     )
     await query.answer()
 

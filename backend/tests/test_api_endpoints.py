@@ -1642,3 +1642,116 @@ async def test_stage1_alerts_preferences_and_callbacks():
         async with AsyncSessionLocal() as session:
             await session.execute(delete(User).where(User.id == uid_alert))
             await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_dynamic_admin_alerts_config_rbac_and_split_sunday():
+    from datetime import datetime, timezone
+    from app.api.deps import get_current_user
+    from app.core.security import AuthenticatedUser
+    from app.models.system import SystemSetting
+    from app.models.user import User
+    from app.services.alert_schedules import (
+        ALERTS_GLOBAL_CONFIG_KEY,
+        invalidate_alerts_global_config_cache,
+    )
+    from app.services.notifier import notification_dispatcher
+    from app.services.session_reminders import dispatch_candle_close_reminders
+
+    uid_user = 999666556
+    uid_admin = 111111111
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            # 1. Regular user MUST receive 403 on admin alerts endpoints
+            app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+                id=uid_user, first_name="RegularUser", role="USER"
+            )
+            assert (await ac.post("/api/v1/users/accept-tos")).status_code == 200
+            assert (await ac.get("/api/v1/admin/alerts/config")).status_code == 403
+            assert (
+                await ac.patch("/api/v1/admin/alerts/config", json={"master_enabled": False})
+            ).status_code == 403
+            assert (
+                await ac.post("/api/v1/admin/alerts/test", json={"feature_key": "london_open"})
+            ).status_code == 403
+
+            # 2. Admin validation: reject lead_minutes out of 1..60 & UTF-16 help >= 170
+            app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+                id=uid_admin, first_name="AdminUser", role="ADMIN"
+            )
+            assert (await ac.post("/api/v1/users/accept-tos")).status_code == 200
+            assert (
+                await ac.patch(
+                    "/api/v1/admin/alerts/config",
+                    json={"features": {"ny_open": {"lead_minutes": 61}}},
+                )
+            ).status_code == 422
+            assert (
+                await ac.patch(
+                    "/api/v1/admin/alerts/config",
+                    json={"features": {"london_open": {"custom_help": "🔥" * 85}}},  # 170 UTF-16 units
+                )
+            ).status_code == 422
+
+            # 3. Admin sets london_open vip_only=True, ny_open lead_minutes=45, weekly_close lead_minutes=30
+            patch_res = await ac.patch(
+                "/api/v1/admin/alerts/config",
+                json={
+                    "features": {
+                        "london_open": {"vip_only": True, "custom_help": "راهنمای ویژه VIP"},
+                        "ny_open": {"lead_minutes": 45},
+                        "daily_close": {"lead_minutes": 10},
+                        "weekly_close": {"lead_minutes": 30},
+                    }
+                },
+            )
+            assert patch_res.status_code == 200
+            pdata = patch_res.json()
+            assert pdata["next_runs"]["ny_open"].endswith("45:00+00:00")
+            assert pdata["next_runs"]["weekly_close"].endswith("30:00+00:00")
+
+            # Test admin test endpoint works cleanly
+            test_res = await ac.post(
+                "/api/v1/admin/alerts/test",
+                json={"feature_key": "candle_close_combined"},
+            )
+            assert test_res.status_code == 200
+            assert test_res.json()["feature_key"] == "candle_close_combined"
+
+            # 4. Non-VIP user cannot enable VIP-only london_open (403)
+            app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+                id=uid_user, first_name="RegularUser", role="USER"
+            )
+            lock_res = await ac.patch(
+                "/api/v1/alerts/preferences",
+                json={"key": "sessions.london_open", "value": True},
+            )
+            assert lock_res.status_code == 403
+
+            # Enable daily_close + weekly_close; since lead_minutes differ (10 vs 30), Sunday fires BOTH separately
+            assert (
+                await ac.patch("/api/v1/alerts/preferences", json={"key": "sessions.daily_close", "value": True})
+            ).status_code == 200
+            assert (
+                await ac.patch("/api/v1/alerts/preferences", json={"key": "sessions.weekly_close", "value": True})
+            ).status_code == 200
+
+            sent_split = []
+            orig_enqueue = notification_dispatcher.enqueue
+            notification_dispatcher.enqueue = lambda uid, text, reply_markup=None, critical=False: (
+                sent_split.append((uid, text)) or True
+            )
+            try:
+                await dispatch_candle_close_reminders(datetime(2026, 12, 20, 23, 50, tzinfo=timezone.utc))
+            finally:
+                notification_dispatcher.enqueue = orig_enqueue
+
+            user_msgs = [m for m in sent_split if m[0] == uid_user]
+            assert len(user_msgs) == 2
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+        invalidate_alerts_global_config_cache()
+        async with AsyncSessionLocal() as session:
+            await session.execute(delete(SystemSetting).where(SystemSetting.key == ALERTS_GLOBAL_CONFIG_KEY))
+            await session.execute(delete(User).where(User.id == uid_user))
+            await session.commit()

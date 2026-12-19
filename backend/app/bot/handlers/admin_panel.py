@@ -17,7 +17,8 @@ router = Router()
 
 
 @router.message(Command("admin"))
-async def open_admin_panel(message: Message):
+async def open_admin_panel(message: Message, state: FSMContext):
+    await state.clear()
     if not message.from_user or not await is_db_admin(message.from_user.id):
         await message.answer("⛔ شما به پنل مدیریت دسترسی ندارید.")
         return

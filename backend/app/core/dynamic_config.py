@@ -61,6 +61,9 @@ class DynamicConfigManager:
 
         # Update in-memory cache immediately
         cls._cache[key] = value
+        if key == "alerts_global_config":
+            from app.services.alert_schedules import invalidate_alerts_global_config_cache
+            invalidate_alerts_global_config_cache()
 
         # Record audit log
         audit = AdminAuditLog(

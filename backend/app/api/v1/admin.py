@@ -20,8 +20,19 @@ from app.repositories.user_repo import UserRepository
 from app.repositories.payment_repo import PaymentRepository
 from app.repositories.system_repo import SystemRepository
 from app.services.admin_service import AdminService
+from app.services.alert_schedules import (
+    build_features_metadata,
+    compute_next_runs,
+    get_alerts_global_config,
+    update_alerts_global_config,
+)
 from app.services.channel_service import ChannelService
 from app.services.chart_service import RECEIPTS_DIR
+from app.services.notifier import notification_dispatcher
+from app.services.session_reminders import (
+    build_session_reminder_payload,
+    count_feature_subscribers,
+)
 from app.services.subscription_service import SubscriptionService
 from app.schemas.admin_schema import (
     UpdateUserStatusSchema,
@@ -32,6 +43,8 @@ from app.schemas.admin_schema import (
     VipSettingsUpdateSchema,
     AiEconomySettingsSchema,
     AdminAddTokensSchema,
+    AdminAlertsConfigPatchSchema,
+    AdminAlertTestSchema,
     BroadcastMessageSchema,
     TokenPlansUpdateSchema,
 )
@@ -513,4 +526,71 @@ async def update_ai_economy_settings(
         "vipBundleTokens": int(payload.vip_bundle_tokens),
         "backtestTokenUnitPrice": SubscriptionService.get_backtest_token_unit_price(),
         "vipBacktestTokensBonus": SubscriptionService.get_vip_backtest_tokens_bonus(),
+    }
+
+
+async def _serialize_admin_alerts_state(db: AsyncSession, cfg: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "master_enabled": bool(cfg.get("master_enabled", True)),
+        "features": cfg.get("features", {}),
+        "feature_metadata": build_features_metadata(cfg),
+        "next_runs": compute_next_runs(global_config=cfg),
+        "subscribers": await count_feature_subscribers(),
+        "dispatcher": notification_dispatcher.get_health(),
+    }
+
+
+@router.get("/alerts/config")
+async def get_admin_alerts_config(
+    admin_user: AuthenticatedUser = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Returns full dynamic global alerts config, feature metadata, next runs, subscriber counts, and dispatcher health."""
+    cfg = await get_alerts_global_config(db)
+    return await _serialize_admin_alerts_state(db, cfg)
+
+
+@router.patch("/alerts/config")
+async def patch_admin_alerts_config(
+    payload: AdminAlertsConfigPatchSchema,
+    admin_user: AuthenticatedUser = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Validates and saves global alert overrides, invalidates cache, and reschedules APScheduler jobs live."""
+    patch_dict = payload.model_dump(exclude_unset=True)
+    updated_cfg = await update_alerts_global_config(
+        session=db,
+        patch=patch_dict,
+        admin_id=admin_user.id,
+    )
+    return await _serialize_admin_alerts_state(db, updated_cfg)
+
+
+@router.post("/alerts/test")
+async def send_admin_test_alert(
+    payload: AdminAlertTestSchema,
+    admin_user: AuthenticatedUser = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Enqueues a real [تست ادمین] alert through notification_dispatcher to the requesting admin's Telegram ID."""
+    cfg = await get_alerts_global_config(db)
+    is_combined = payload.feature_key == "candle_close_combined"
+    base_key = "daily_close" if is_combined else payload.feature_key
+    text, kb = build_session_reminder_payload(
+        base_key,
+        is_combined_sunday=is_combined,
+        global_config=cfg,
+        is_admin_test=True,
+    )
+    enqueued = notification_dispatcher.enqueue(
+        admin_user.id,
+        text,
+        reply_markup=kb,
+        critical=True,
+    )
+    return {
+        "success": True,
+        "feature_key": payload.feature_key,
+        "enqueued": bool(enqueued),
+        "dispatcher": notification_dispatcher.get_health(),
     }

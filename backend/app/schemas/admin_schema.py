@@ -1,6 +1,6 @@
-from typing import Optional, Any, List
+from typing import Optional, Any, List, Dict, Literal
 from datetime import datetime
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 from app.schemas.common import CamelModel
 
 
@@ -91,3 +91,45 @@ class TokenPlanItemSchema(CamelModel):
 class TokenPlansUpdateSchema(CamelModel):
     """Batch update payload for AI token plans."""
     plans: List[TokenPlanItemSchema] = Field(..., min_length=1, max_length=20)
+
+
+class AdminFeatureAlertPatchSchema(BaseModel):
+    """Partial update fields for a single dynamic alert feature."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: Optional[StrictBool] = None
+    vip_only: Optional[StrictBool] = None
+    lead_minutes: Optional[int] = Field(default=None, ge=1, le=60)
+    custom_message: Optional[str] = Field(default=None, max_length=1500)
+    custom_help: Optional[str] = None
+
+    @field_validator("custom_help")
+    @classmethod
+    def validate_custom_help_utf16(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        clean = v.strip()
+        if not clean:
+            return None
+        utf16_units = len(clean.encode("utf-16-le")) // 2
+        if utf16_units >= 170:
+            raise ValueError("متن راهنمای تلگرام باید کمتر از ۱۷۰ کاراکتر (UTF-16) باشد.")
+        return clean
+
+
+class AdminAlertsConfigPatchSchema(BaseModel):
+    """Strict patch schema for global alerts configuration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    master_enabled: Optional[StrictBool] = None
+    features: Optional[Dict[Literal["london_open", "ny_open", "daily_close", "weekly_close"], AdminFeatureAlertPatchSchema]] = None
+
+
+class AdminAlertTestSchema(BaseModel):
+    """Payload for triggering a live admin test alert via the real dispatcher."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    feature_key: Literal["london_open", "ny_open", "daily_close", "weekly_close", "candle_close_combined"]

@@ -6,12 +6,16 @@ from app.repositories.user_repo import UserRepository
 
 
 async def is_db_admin(user_id: int) -> bool:
-    """Checks the database directly (users.role == 'ADMIN') as the single source of truth."""
+    """Checks the database directly (users.role == 'ADMIN' and not restricted)."""
     if not user_id:
         return False
     async with AsyncSessionLocal() as session:
         user = await UserRepository(session).get_by_id(user_id)
-        return bool(user and user.role == "ADMIN")
+        return bool(
+            user
+            and user.role == "ADMIN"
+            and not bool(getattr(user, "is_restricted", False))
+        )
 
 
 class IsAdminFilter(BaseFilter):

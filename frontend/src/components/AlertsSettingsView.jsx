@@ -51,6 +51,8 @@ const formatLocalClock = (isoUtc) => {
 export default function AlertsSettingsView({ onBack }) {
   const [loading, setLoading] = useState(true);
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
+  const [masterEnabled, setMasterEnabled] = useState(true);
+  const [featuresAvailability, setFeaturesAvailability] = useState({});
   const [sessions, setSessions] = useState(DEFAULT_SESSIONS);
   const [nextRuns, setNextRuns] = useState({});
   const [pendingKeys, setPendingKeys] = useState({});
@@ -86,6 +88,12 @@ export default function AlertsSettingsView({ onBack }) {
       if (!mountedRef.current) return;
       if (!pendingKeysRef.current.notifications_enabled) {
         setNotificationsEnabled(data?.notifications_enabled !== false);
+      }
+      if (typeof data?.master_enabled === 'boolean') {
+        setMasterEnabled(data.master_enabled);
+      }
+      if (data?.features && typeof data.features === 'object') {
+        setFeaturesAvailability(data.features);
       }
       setSessions((prev) => {
         const merged = { ...DEFAULT_SESSIONS, ...(data?.sessions || {}) };
@@ -134,6 +142,12 @@ export default function AlertsSettingsView({ onBack }) {
             if (apiKey === 'notifications_enabled' || !pendingKeysRef.current.notifications_enabled) {
               setNotificationsEnabled(updated.notifications_enabled);
             }
+          }
+          if (typeof updated?.master_enabled === 'boolean') {
+            setMasterEnabled(updated.master_enabled);
+          }
+          if (updated?.features && typeof updated.features === 'object') {
+            setFeaturesAvailability(updated.features);
           }
           if (updated?.sessions) {
             setSessions((prev) => {
@@ -261,14 +275,20 @@ export default function AlertsSettingsView({ onBack }) {
         </button>
       </div>
 
-      {!notificationsEnabled && !loading && (
+      {!masterEnabled && !loading && (
+        <div className="text-[11px] bg-rose-500/10 border border-rose-500/30 text-rose-200 rounded-xl px-3 py-2">
+          سیستم یادآورها موقتاً توسط مدیریت متوقف شده است.
+        </div>
+      )}
+
+      {!notificationsEnabled && masterEnabled && !loading && (
         <div className="text-[11px] bg-amber-500/10 border border-amber-500/25 text-amber-200 rounded-xl px-3 py-2">
           {t('alertsPage.masterPausedNotice')}
         </div>
       )}
 
       {/* Session & Candle Close Reminder Toggles */}
-      <div className={`space-y-2.5 transition-opacity ${!notificationsEnabled ? 'opacity-65' : ''}`}>
+      <div className={`space-y-2.5 transition-opacity ${!notificationsEnabled || !masterEnabled ? 'opacity-65' : ''}`}>
         <div className="text-xs font-extrabold text-gray-300 px-1">
           {t('alertsPage.sessionsSectionTitle')}
         </div>
@@ -282,6 +302,11 @@ export default function AlertsSettingsView({ onBack }) {
         ) : (
           SESSION_ALERT_ITEMS.map((item) => {
             const apiKey = `sessions.${item.key}`;
+            const featMeta = featuresAvailability[item.key];
+            if (featMeta && featMeta.enabled === false) {
+              return null;
+            }
+            const isVipLocked = Boolean(featMeta?.is_locked);
             const enabled = Boolean(sessions[item.key]);
             const isPending = Boolean(pendingKeys[apiKey]);
             const localClock = formatLocalClock(nextRuns[item.key]);
@@ -297,8 +322,13 @@ export default function AlertsSettingsView({ onBack }) {
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="text-xs sm:text-sm font-extrabold text-white">
-                        {item.label}
+                        {featMeta?.title || item.label}
                       </span>
+                      {isVipLocked && (
+                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold">
+                          🔒 VIP
+                        </span>
+                      )}
                       <button
                         type="button"
                         onClick={() => setActiveHelpKey(item.key)}
@@ -309,7 +339,9 @@ export default function AlertsSettingsView({ onBack }) {
                       </button>
                     </div>
                     <p className="text-[10px] sm:text-[11px] text-gray-400 leading-relaxed">
-                      {item.subtitle}
+                      {featMeta?.lead_minutes
+                        ? `ارسال ${featMeta.lead_minutes} دقیقه قبل از رویداد`
+                        : item.subtitle}
                     </p>
                     <div className="inline-flex items-center gap-1.5 text-[10px] text-amber-300/90 bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 rounded-lg mt-1">
                       <Clock size={11} className="shrink-0" />
@@ -325,11 +357,11 @@ export default function AlertsSettingsView({ onBack }) {
                     role="switch"
                     aria-checked={enabled}
                     aria-label={item.label}
-                    disabled={isPending}
+                    disabled={isPending || !masterEnabled || (isVipLocked && !enabled)}
                     onClick={() => handleToggle(apiKey, enabled, item.key)}
                     className={`w-12 h-7 rounded-full p-1 transition-colors shrink-0 flex items-center mt-0.5 ${
                       enabled ? 'bg-emerald-500 justify-start' : 'bg-gray-800 justify-end'
-                    } ${isPending ? 'opacity-60' : ''}`}
+                    } ${isPending || !masterEnabled || (isVipLocked && !enabled) ? 'opacity-50' : ''}`}
                   >
                     <span className="w-5 h-5 rounded-full bg-white shadow transition-transform" />
                   </button>
@@ -343,6 +375,7 @@ export default function AlertsSettingsView({ onBack }) {
       <HelpBottomSheet
         isOpen={Boolean(activeHelpKey)}
         helpKey={activeHelpKey}
+        isVipLocked={Boolean(activeHelpKey && featuresAvailability[activeHelpKey]?.is_locked)}
         onClose={() => setActiveHelpKey(null)}
       />
     </div>

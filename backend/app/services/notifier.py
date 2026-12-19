@@ -96,6 +96,21 @@ class ConcurrentNotificationDispatcher:
         self._db_write_lock = None
         logger.info("Notification dispatcher stopped cleanly.")
 
+    @property
+    def is_running(self) -> bool:
+        return bool(self._running)
+
+    def get_health(self) -> dict:
+        workers_alive = sum(1 for w in self._workers if not w.done())
+        queue_size = self._queue.qsize() if self._queue is not None else 0
+        return {
+            "running": bool(self._running),
+            "queue_size": int(queue_size),
+            "queue_maxsize": self.QUEUE_MAXSIZE,
+            "workers_alive": int(workers_alive),
+            "worker_count": self.WORKER_COUNT,
+        }
+
     def enqueue(
         self,
         user_id: int,

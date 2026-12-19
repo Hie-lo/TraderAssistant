@@ -31,6 +31,9 @@ def get_main_menu_keyboard(user_id: int = 0, is_admin: bool = False) -> InlineKe
         InlineKeyboardButton(text="🔔 ثبت هشدار قیمت", callback_data="btn_new_alert"),
         InlineKeyboardButton(text="📋 هشدارهای فعال من", callback_data="btn_my_alerts")
     ])
+    buttons.append([
+        InlineKeyboardButton(text="🔔 یادآورها و هشدارها", callback_data="btn_session_alerts")
+    ])
 
     # 3. Market screener & Portfolio
     buttons.append([
@@ -133,6 +136,7 @@ def get_admin_panel_keyboard(maintenance_active: bool) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text=maint_text, callback_data="adm_toggle_maint")],
+            [InlineKeyboardButton(text="🔔 مدیریت یادآورها و هشدارها", callback_data="adm_alerts_menu")],
             [InlineKeyboardButton(text="🚫 مسدود کردن کاربر", callback_data="adm_ban_user")],
             [InlineKeyboardButton(text="🖥️ بررسی سلامت سیستم و دیده‌بان", callback_data="adm_watchdog_status")]
         ]

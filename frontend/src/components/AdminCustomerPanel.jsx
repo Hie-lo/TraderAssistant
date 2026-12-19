@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../api/client';
 import { t } from '../locales';
+import AdminAlertsManager from './AdminAlertsManager';
 
 const formatDateFa = (iso) => {
   if (!iso) return '—';
@@ -404,10 +405,11 @@ export default function AdminCustomerPanel({
       </div>
 
       {/* Admin Sub-Navigation */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-gray-950 p-1 rounded-xl border border-gray-800">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 bg-gray-950 p-1 rounded-xl border border-gray-800">
         {[
           { id: 'payments', label: '💳 فیش‌های VIP' },
           { id: 'users', label: '👥 کاربران' },
+          { id: 'alerts', label: '🔔 مدیریت یادآورها' },
           { id: 'broadcast', label: '📢 پیام همگانی' },
           { id: 'settings', label: '⚙️ قالب و تعرفه' },
         ].map((tab) => (
@@ -774,7 +776,10 @@ export default function AdminCustomerPanel({
         </div>
       )}
 
-      {/* ==================== SUB-TAB 3: ADMIN BROADCAST SYSTEM ==================== */}
+      {/* ==================== SUB-TAB 3: DYNAMIC ALERTS MANAGER ==================== */}
+      {subTab === 'alerts' && <AdminAlertsManager />}
+
+      {/* ==================== SUB-TAB 4: ADMIN BROADCAST SYSTEM ==================== */}
       {subTab === 'broadcast' && (
         <div className="bg-gray-950 border border-gray-800 rounded-2xl p-3.5 sm:p-4 space-y-3.5">
           <div>
