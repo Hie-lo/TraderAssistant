@@ -23,7 +23,17 @@ from app.database.seed import seed_initial_settings
 from app.models.base import Base
 from app.services.market_service import MarketService
 from app.services.alert_service import AlertService
+from app.services.alert_schedules import (
+    CANDLE_CLOSE_TRIGGER,
+    LONDON_OPEN_TRIGGER,
+    NY_OPEN_TRIGGER,
+)
+from app.services.notifier import notification_dispatcher
 from app.services.resilience_service import ResilienceService
+from app.services.session_reminders import (
+    dispatch_candle_close_reminders,
+    dispatch_session_open_reminders,
+)
 from app.api.middlewares import GlobalErrorCatcherMiddleware
 from app.api.v1.router import api_v1_router
 from app.api.v1.trades import router as trades_router
@@ -32,7 +42,7 @@ from app.api.v1.payments import router as payments_router
 from app.api.v1.market import connection_manager as market_connection_manager
 from app.bot.loader import bot, dp
 from app.bot.middlewares import BotAccessControlMiddleware
-from app.bot.handlers import user_start, user_alerts, user_screener, admin_panel
+from app.bot.handlers import user_start, user_alerts, user_screener, admin_panel, alert_callbacks
 
 # Ensure storage directories
 os.makedirs(os.path.join(settings.STORAGE_DIR, "charts_auto"), exist_ok=True)
@@ -40,6 +50,56 @@ os.makedirs(os.path.join(settings.STORAGE_DIR, "charts_custom"), exist_ok=True)
 
 scheduler = AsyncIOScheduler()
 bot_polling_task = None
+_scheduler_lock_fd = None
+_bot_routers_registered = False
+
+
+def _acquire_scheduler_leader_lock() -> bool:
+    """Ensures APScheduler & bot polling run in strictly one worker process."""
+    global _scheduler_lock_fd
+    if _scheduler_lock_fd is not None:
+        return True
+    lock_path = os.path.join(settings.STORAGE_DIR, ".scheduler.lock")
+    os.makedirs(settings.STORAGE_DIR, exist_ok=True)
+    fd = open(lock_path, "a+")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            fd.seek(0)
+            msvcrt.locking(fd.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fd.seek(0)
+        fd.truncate()
+        fd.write(str(os.getpid()))
+        fd.flush()
+        _scheduler_lock_fd = fd
+        return True
+    except OSError:
+        fd.close()
+        return False
+
+
+def _release_scheduler_leader_lock() -> None:
+    global _scheduler_lock_fd
+    if _scheduler_lock_fd is None:
+        return
+    try:
+        if os.name == "nt":
+            import msvcrt
+            _scheduler_lock_fd.seek(0)
+            msvcrt.locking(_scheduler_lock_fd.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(_scheduler_lock_fd.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        _scheduler_lock_fd.close()
+    except OSError:
+        pass
+    _scheduler_lock_fd = None
 
 
 async def watchdog_task():
@@ -107,9 +167,10 @@ async def _run_bot():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Application lifespan: orchestrates DB schema, RAM caches, scheduler, and background bot polling."""
-    global bot_polling_task
+    """Application lifespan: orchestrates DB schema, RAM caches, scheduler, dispatcher, and bot polling."""
+    global bot_polling_task, _bot_routers_registered
     resilience_warmup_task = None
+    is_scheduler_leader = False
     logger.info("Initializing Trading Assistant backend...")
     logger.info(f"Loaded LLM Model from config: {settings.LLM_MODEL}")
 
@@ -144,34 +205,83 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Failed to seed / load dynamic configs: {e}")
 
-    # 3. Setup and start APScheduler
-    scheduler.add_job(periodic_alerts_check_task, "interval", seconds=30, id="price_alerts")
-    scheduler.add_job(watchdog_task, "interval", minutes=2, id="system_watchdog")
-    scheduler.add_job(
-        refresh_global_resilience_task,
-        "interval",
-        minutes=60,
-        args=[app],
-        id="global_resilience_scanner",
-    )
-    scheduler.start()
-    resilience_warmup_task = asyncio.create_task(refresh_global_resilience_task(app))
-    logger.info("APScheduler background jobs started.")
+    # 3. Single-instance guard: run APScheduler, dispatcher workers & bot polling in strictly one worker
+    is_scheduler_leader = _acquire_scheduler_leader_lock()
+    if is_scheduler_leader:
+        await notification_dispatcher.start(shared_bot=bot)
 
-    # 4. Setup Bot Handlers & Middlewares
-    dp.message.outer_middleware(BotAccessControlMiddleware())
-    dp.callback_query.outer_middleware(BotAccessControlMiddleware())
+        scheduler.add_job(
+            periodic_alerts_check_task,
+            "interval",
+            seconds=30,
+            id="price_alerts",
+            replace_existing=True,
+        )
+        scheduler.add_job(
+            watchdog_task,
+            "interval",
+            minutes=2,
+            id="system_watchdog",
+            replace_existing=True,
+        )
+        scheduler.add_job(
+            refresh_global_resilience_task,
+            "interval",
+            minutes=60,
+            args=[app],
+            id="global_resilience_scanner",
+            replace_existing=True,
+        )
+        scheduler.add_job(
+            dispatch_session_open_reminders,
+            trigger=LONDON_OPEN_TRIGGER,
+            args=["london_open"],
+            id="alert_london_open",
+            coalesce=True,
+            misfire_grace_time=300,
+            replace_existing=True,
+        )
+        scheduler.add_job(
+            dispatch_session_open_reminders,
+            trigger=NY_OPEN_TRIGGER,
+            args=["ny_open"],
+            id="alert_ny_open",
+            coalesce=True,
+            misfire_grace_time=300,
+            replace_existing=True,
+        )
+        scheduler.add_job(
+            dispatch_candle_close_reminders,
+            trigger=CANDLE_CLOSE_TRIGGER,
+            id="alert_candle_close",
+            coalesce=True,
+            misfire_grace_time=300,
+            replace_existing=True,
+        )
+        if not scheduler.running:
+            scheduler.start()
+        resilience_warmup_task = asyncio.create_task(refresh_global_resilience_task(app))
+        logger.info("APScheduler background jobs started (single leader instance).")
 
-    dp.include_router(user_start.router)
-    dp.include_router(user_alerts.router)
-    dp.include_router(user_screener.router)
-    dp.include_router(admin_panel.router)
+        # 4. Setup Bot Handlers & Middlewares once
+        if not _bot_routers_registered:
+            dp.message.outer_middleware(BotAccessControlMiddleware())
+            dp.callback_query.outer_middleware(BotAccessControlMiddleware())
 
-    # 5. Start Bot Polling in background task if valid token
-    if settings.BOT_TOKEN and "Placeholder" not in settings.BOT_TOKEN:
-        bot_polling_task = asyncio.create_task(_run_bot())
+            dp.include_router(user_start.router)
+            dp.include_router(user_alerts.router)
+            dp.include_router(user_screener.router)
+            dp.include_router(admin_panel.router)
+            dp.include_router(alert_callbacks.router)
+            _bot_routers_registered = True
+
+        # 5. Start Bot Polling in background task if valid token
+        if settings.BOT_TOKEN and "Placeholder" not in settings.BOT_TOKEN:
+            bot_polling_task = asyncio.create_task(_run_bot())
+        else:
+            logger.warning(f"BOT_TOKEN is not configured or placeholder ('{settings.BOT_TOKEN[:12]}...'). Bot polling skipped.")
     else:
-        logger.warning(f"BOT_TOKEN is not configured or placeholder ('{settings.BOT_TOKEN[:12]}...'). Bot polling skipped.")
+        logger.info(f"Worker PID {os.getpid()} skipped scheduler/bot startup (another worker holds leader lock).")
 
     yield
 
@@ -183,7 +293,7 @@ async def lifespan(app: FastAPI):
             await resilience_warmup_task
         except asyncio.CancelledError:
             pass
-    if scheduler.running:
+    if is_scheduler_leader and scheduler.running:
         scheduler.shutdown(wait=False)
 
     await market_connection_manager.shutdown()
@@ -194,6 +304,11 @@ async def lifespan(app: FastAPI):
             await bot_polling_task
         except asyncio.CancelledError:
             pass
+        bot_polling_task = None
+
+    if is_scheduler_leader:
+        await notification_dispatcher.stop()
+        _release_scheduler_leader_lock()
 
     if settings.BOT_TOKEN and "Placeholder" not in settings.BOT_TOKEN:
         try:

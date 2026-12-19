@@ -1,5 +1,5 @@
 import React from 'react';
-import { CandlestickChart, Zap, Settings, ChevronLeft } from 'lucide-react';
+import { CandlestickChart, Zap, Bell, Settings, ChevronLeft } from 'lucide-react';
 import { t } from '../locales';
 
 const TAB_TO_PATH = {
@@ -9,6 +9,7 @@ const TAB_TO_PATH = {
   portfolio: '/portfolio',
   superchart: '/superchart',
   resilience: '/resilience',
+  alerts: '/alerts',
   admin: '/admin',
 };
 
@@ -38,6 +39,14 @@ export default function ToolsDrawer({
       desc: t('toolsDrawer.resilienceDesc'),
       Icon: Zap,
       accent: 'text-yellow-300 bg-yellow-500/15 border-yellow-400/30',
+    },
+    {
+      tab: 'alerts',
+      path: '/alerts',
+      label: t('toolsDrawer.alerts'),
+      desc: t('toolsDrawer.alertsDesc'),
+      Icon: Bell,
+      accent: 'text-cyan-300 bg-cyan-500/15 border-cyan-400/30',
     },
     ...(userRole === 'ADMIN'
       ? [

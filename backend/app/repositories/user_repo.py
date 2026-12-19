@@ -78,8 +78,13 @@ class UserRepository(BaseRepository[User]):
             await self.session.commit()
 
     async def get_by_id_for_update(self, user_id: int) -> Optional[User]:
-        """Acquires a row-level lock on the user record to serialize concurrent quota checks."""
-        stmt = select(User).where(User.id == user_id).with_for_update()
+        """Acquires a row-level lock on the user record and refreshes identity-map state."""
+        stmt = (
+            select(User)
+            .where(User.id == user_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         res = await self.session.execute(stmt)
         return res.scalar_one_or_none()
 

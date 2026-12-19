@@ -1566,3 +1566,79 @@ async def test_nlp_strategy_builder_and_auto_ban():
         async with AsyncSessionLocal() as session:
             await session.execute(delete(User).where(User.id == uid_sec))
             await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_stage1_alerts_preferences_and_callbacks():
+    from datetime import datetime, timezone
+    from app.api.deps import get_current_user
+    from app.core.security import AuthenticatedUser
+    from app.models.user import User
+    from app.bot.handlers.alert_callbacks import HELP_POPUP_TEXTS, remove_mute_button_from_markup
+    from app.services.session_reminders import build_session_reminder_payload, dispatch_candle_close_reminders
+    from app.services.notifier import notification_dispatcher
+
+    uid_alert = 999666555
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+        id=uid_alert, first_name="AlertTester", role="USER"
+    )
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            assert (await ac.post("/api/v1/users/accept-tos")).status_code == 200
+
+            get_res = await ac.get("/api/v1/alerts/preferences")
+            assert get_res.status_code == 200
+            body = get_res.json()
+            assert body["notifications_enabled"] is True
+            assert body["sessions"] == {
+                "london_open": False,
+                "ny_open": False,
+                "daily_close": False,
+                "weekly_close": False,
+            }
+            assert set(body["next_runs"].keys()) == {"london_open", "ny_open", "daily_close", "weekly_close"}
+
+            # Reject unknown field (extra='forbid') and invalid key
+            assert (await ac.patch("/api/v1/alerts/preferences", json={"key": "sessions.ny_open", "value": True, "extra": 1})).status_code == 422
+            assert (await ac.patch("/api/v1/alerts/preferences", json={"key": "sessions.invalid", "value": True})).status_code == 422
+
+            # Concurrent toggles of two DIFFERENT keys must never clobber JSON
+            r1, r2 = await asyncio.gather(
+                ac.patch("/api/v1/alerts/preferences", json={"key": "sessions.london_open", "value": True}),
+                ac.patch("/api/v1/alerts/preferences", json={"key": "sessions.ny_open", "value": True}),
+            )
+            assert r1.status_code == 200 and r2.status_code == 200
+
+            fresh_res = await ac.get("/api/v1/alerts/preferences")
+            assert fresh_res.json()["sessions"]["london_open"] is True
+            assert fresh_res.json()["sessions"]["ny_open"] is True
+
+            # Verify HELP_POPUP_TEXTS < 170 chars
+            for k, txt in HELP_POPUP_TEXTS.items():
+                assert len(txt) < 170
+                assert (len(txt.encode("utf-16-le")) // 2) < 170
+
+            # Verify Sunday combined reminder & partial button removal
+            await ac.patch("/api/v1/alerts/preferences", json={"key": "sessions.daily_close", "value": True})
+            await ac.patch("/api/v1/alerts/preferences", json={"key": "sessions.weekly_close", "value": True})
+            sent_items = []
+            orig_enqueue = notification_dispatcher.enqueue
+            notification_dispatcher.enqueue = lambda uid, text, reply_markup=None, critical=False: (
+                sent_items.append((uid, text, reply_markup)) or True
+            )
+            try:
+                await dispatch_candle_close_reminders(datetime(2026, 12, 20, 23, 50, tzinfo=timezone.utc))  # Sunday
+            finally:
+                notification_dispatcher.enqueue = orig_enqueue
+
+            matching = [item for item in sent_items if item[0] == uid_alert]
+            assert len(matching) == 1
+            _, kb = build_session_reminder_payload("daily_close", is_combined_sunday=True)
+            trimmed = remove_mute_button_from_markup(kb, "alert_mute:daily_close")
+            remaining_cbs = [b.callback_data for row in trimmed.inline_keyboard for b in row]
+            assert remaining_cbs == ["alert_help:candle_close_combined", "alert_mute:weekly_close"]
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+        async with AsyncSessionLocal() as session:
+            await session.execute(delete(User).where(User.id == uid_alert))
+            await session.commit()

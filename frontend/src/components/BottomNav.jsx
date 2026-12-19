@@ -3,7 +3,7 @@ import { BookOpen, Calculator, Home, LayoutGrid, PieChart } from 'lucide-react';
 import ToolsDrawer from './ToolsDrawer';
 import { t } from '../locales';
 
-const TOOLS_TABS = new Set(['superchart', 'resilience', 'admin']);
+const TOOLS_TABS = new Set(['superchart', 'resilience', 'alerts', 'admin']);
 
 export default function BottomNav({
   activeTab,

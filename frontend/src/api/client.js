@@ -677,4 +677,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+
+  getAlertPreferences: () => request("/api/v1/alerts/preferences"),
+
+  patchAlertPreference: (key, value) =>
+    request("/api/v1/alerts/preferences", {
+      method: "PATCH",
+      body: JSON.stringify({ key, value: Boolean(value) }),
+    }),
 };

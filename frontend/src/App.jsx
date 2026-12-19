@@ -8,6 +8,7 @@ import TermsOfServiceModal from './components/TermsOfServiceModal';
 import AccordionHistoryItem from './components/AccordionHistoryItem';
 import SymbolDirectoryModal from './components/SymbolDirectoryModal';
 import ResilienceScanner from './components/ResilienceScanner';
+import AlertsSettingsView from './components/AlertsSettingsView';
 import BottomNav from './components/BottomNav';
 import PortfolioBuilder, { equalizeAllocations } from './components/PortfolioBuilder';
 import PortfolioDetailView from './components/PortfolioDetailView';
@@ -3498,6 +3499,11 @@ const App = () => {
               setActiveTab('superchart');
             }}
           />
+        )}
+
+        {/* ==================== TAB 4D: ALERTS & SESSION REMINDERS ==================== */}
+        {activeTab === 'alerts' && (
+          <AlertsSettingsView onBack={() => setActiveTab('home')} />
         )}
 
         {/* ==================== TAB 4C: INTERACTIVE SUPERCHART (FREE ACCESS FOR ALL USERS) ==================== */}

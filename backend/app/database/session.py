@@ -61,6 +61,9 @@ async def ensure_schema_columns(conn: AsyncConnection) -> None:
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS has_accepted_tos BOOLEAN NOT NULL DEFAULT FALSE"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_restricted BOOLEAN NOT NULL DEFAULT FALSE"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS tos_accepted_at TIMESTAMPTZ"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS notifications_enabled BOOLEAN NOT NULL DEFAULT TRUE"))
+        await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_users_notifications_enabled ON users (notifications_enabled)"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS alert_preferences JSON"))
         await conn.execute(text("ALTER TABLE payments ADD COLUMN IF NOT EXISTS payment_type VARCHAR(32) NOT NULL DEFAULT 'VIP_SUBSCRIPTION'"))
         await conn.execute(text("ALTER TABLE payments ADD COLUMN IF NOT EXISTS token_amount INTEGER NOT NULL DEFAULT 0"))
         await conn.execute(text("ALTER TABLE portfolio_trackers ADD COLUMN IF NOT EXISTS status VARCHAR(16) NOT NULL DEFAULT 'PLANNED'"))
@@ -114,6 +117,11 @@ async def ensure_schema_columns(conn: AsyncConnection) -> None:
                 await conn.execute(text("ALTER TABLE users ADD COLUMN is_restricted BOOLEAN NOT NULL DEFAULT 0"))
             if "tos_accepted_at" not in col_names:
                 await conn.execute(text("ALTER TABLE users ADD COLUMN tos_accepted_at DATETIME"))
+            if "notifications_enabled" not in col_names:
+                await conn.execute(text("ALTER TABLE users ADD COLUMN notifications_enabled BOOLEAN NOT NULL DEFAULT 1"))
+            await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_users_notifications_enabled ON users (notifications_enabled)"))
+            if "alert_preferences" not in col_names:
+                await conn.execute(text("ALTER TABLE users ADD COLUMN alert_preferences JSON"))
         pay_cols = (await conn.execute(text("PRAGMA table_info(payments)"))).fetchall()
         pay_names = {c[1] for c in pay_cols}
         if pay_cols:
